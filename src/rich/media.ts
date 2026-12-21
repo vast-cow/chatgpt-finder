@@ -141,11 +141,14 @@ function matching(resources: MediaResource[], kind: string, claims: string[], qu
   return allowUnique && candidates.length === 1 ? candidates : [];
 }
 
-export interface MediaContext {
+interface MediaSearchContext {
   media: MediaResource[];
+  uniqueToken: (name: string) => boolean;
+}
+
+export interface MediaContext extends MediaSearchContext {
   attachment: (source: string) => { href: string; image: boolean; name: string } | undefined;
   mediaPage: string;
-  uniqueToken: (name: string) => boolean;
 }
 
 const kindLabel = {
@@ -173,7 +176,7 @@ function deduplicate(items: MediaItem[]) {
   return [...unique.values()];
 }
 
-export function renderMedia(node: ChatTag | ChatToken, ctx: MediaContext) {
+function resolveMedia(node: ChatTag | ChatToken, ctx: MediaSearchContext) {
   if (node.type === "chatTag" && !mediaTags.has(node.name)) return;
   const attrs = node.type === "chatTag" ? attributesOf(node) : {};
   const fields = node.type === "chatToken" ? parts(node) : [];
@@ -181,7 +184,6 @@ export function renderMedia(node: ChatTag | ChatToken, ctx: MediaContext) {
   const kind = node.type === "chatTag" ? node.name === "MapWidgetV2" ? "places" : "images" :
     node.name === "i" ? "images" : Object.hasOwn(mediaKinds, node.name) ? mediaKinds[node.name] : undefined;
   if (!kind || node.name === "url") return;
-  const role = kindLabel[kind as keyof typeof kindLabel];
   const title = str(attrs.title ?? payload.title);
   const queries = terms(attrs.query ?? payload.query);
   const identifiers = [node.source, ...key(attrs.ref), ...key(payload.selections), ...fields.filter((field) => /^turn\d+\w+\d+$/i.test(field))];
@@ -225,6 +227,21 @@ export function renderMedia(node: ChatTag | ChatToken, ctx: MediaContext) {
     if (!rows.some((row) => row.query === query || row.name === query)) rows.push({ query, keys: [] });
   }
   const heading = title ?? groups[0]?.title;
+  const text = [heading, ...rows.flatMap((item) => [item.name, item.description, item.query, item.price, item.location])]
+    .filter(Boolean).join(" ");
+  return { attrs, payload, kind, heading, rows, text, headings: heading ?? "" };
+}
+
+export function mediaSearch(node: ChatTag | ChatToken, ctx: MediaSearchContext) {
+  const result = resolveMedia(node, ctx);
+  if (result) return { text: result.text, headings: result.headings };
+}
+
+export function renderMedia(node: ChatTag | ChatToken, ctx: MediaContext) {
+  const result = resolveMedia(node, ctx);
+  if (!result) return;
+  const { attrs, payload, kind, heading, rows, text, headings } = result;
+  const role = kindLabel[kind as keyof typeof kindLabel];
   const ratioValue = attrs.aspectRatio ?? payload.aspect_ratio;
   const ratio = typeof ratioValue === "string" && /^\d+(?:\.\d+)?\s*[:/]\s*\d+(?:\.\d+)?$/.test(ratioValue) ? ratioValue.replace(":", "/") : "16/9";
   const width = typeof attrs.maxWidth === "number" ? `${attrs.maxWidth}px` : str(attrs.maxWidth);
@@ -248,9 +265,7 @@ export function renderMedia(node: ChatTag | ChatToken, ctx: MediaContext) {
   return {
     html: `<section class="rich-media rich-media-${kind}"${groupStyle}><header>${heading ? h(heading) : label(role)}</header>${
       cards ? `<ul>${cards}</ul>` : `<p>${label("richUnavailable")}</p>`}</section>`,
-    text: [heading, ...rows.flatMap((item) => [item.name, item.description, item.query, item.price, item.location])]
-      .filter(Boolean).join(" "),
-    headings: heading ?? "",
+    text, headings,
   };
 }
 

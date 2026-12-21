@@ -184,6 +184,16 @@ export function renderChart(input: unknown, labels: { data: string; chart: strin
   const html = `<figure class="rich-chart">${title || description ? `<figcaption>${title ? `<strong>${h(title)}</strong>` : ""}${description ? `<p>${h(description)}</p>` : ""}</figcaption>` : ""}
     ${svg}${legend ? `<ul class="rich-chart-legend">${legend}</ul>` : ""}
     <details><summary data-i18n="chartData">${h(labels.data)}</summary>${table}</details>${footer ? `<p class="rich-caption">${h(footer)}</p>` : ""}</figure>`;
-  return { html, headings: title, text: [title, description, xTitle, yTitle, footer, ...visibleSeries.map((s) => s.label),
+  return { html, ...chartText(chart) };
+}
+
+function chartText({ mode, series, rows, title, description, xTitle, yTitle, footer }: NonNullable<ReturnType<typeof normalize>>) {
+  const visibleSeries = mode === "pie" ? series.slice(0, 1) : series;
+  return { headings: title, text: [title, description, xTitle, yTitle, footer, ...visibleSeries.map((s) => s.label),
     ...rows.map((row) => row.label)].filter(Boolean).join(" ") };
+}
+
+export function chartSearch(input: unknown) {
+  const chart = normalize(input);
+  if (chart) return chartText(chart);
 }
