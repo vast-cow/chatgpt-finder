@@ -1,5 +1,5 @@
 {
-  "name": "chatgpt-archive-viewer",
+  "name": "chatgpt-finder",
   "version": "1.0.0",
   "private": true,
   "type": "module",
@@ -16,22 +16,17 @@
   "dependencies": {
     "esbuild": "0.28.2",
     "icu": "2.2.0",
-    "mathjax": "4.1.3",
     "mdast-util-from-markdown": "2.1.0",
-    "mermaid": "13.0.0",
     "micromark-util-types": "2.0.3",
     "minisearch": "7.2.0",
-    "rehype-stringify": "10.0.1",
     "remark-gfm": "4.0.1",
     "remark-parse": "11.0.0",
-    "remark-rehype": "11.1.2",
-    "shiki": "4.6.1",
-    "unified": "11.0.5",
-    "yaml": "2.9.1"
+    "unified": "11.0.5"
   },
   "devDependencies": {
     "@types/mdast": "4.0.4",
     "@types/node": "22.20.8",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "yaml": "2.9.1"
   }
 }

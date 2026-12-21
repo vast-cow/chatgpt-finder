@@ -7,29 +7,12 @@ import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import type { TestContext } from "node:test";
 import { parse } from "yaml";
-import { bodyBucket, bodyDirectory, bucketPrefix, mappingDirectory } from "../src/archive/bodies.ts";
-import type { ConversationBody } from "../src/archive/bodies.ts";
 import type { SearchConfig } from "../src/search/browsers.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
 export async function readGzip(path: string): Promise<string> {
   return gunzipSync(await readFile(path)).toString("utf8");
-}
-
-export async function bodyHash(output: string, id: string): Promise<string> {
-  const directory = join(output, mappingDirectory);
-  const prefix = bucketPrefix(bodyBucket(id)) + "-";
-  const file = (await readdir(directory)).find((name) => name.startsWith(prefix));
-  if (file) {
-    const mapping = JSON.parse(await readGzip(join(directory, file)));
-    if (Object.hasOwn(mapping, id)) return mapping[id];
-  }
-  throw new Error(`Missing built conversation ${id}`);
-}
-
-export async function readBody(output: string, id: string): Promise<ConversationBody> {
-  return JSON.parse(await readGzip(join(output, bodyDirectory, (await bodyHash(output, id)) + ".json.gz")));
 }
 
 export function chatRecord(id: string, title: string, userText: string, answer?: string, timestamp = 1767225600) {

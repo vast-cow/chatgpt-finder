@@ -2,7 +2,7 @@ import { validateSearchManifest } from "../search/manifest.ts";
 import { createIntlTokenizer } from "../search/tokenize.ts";
 import { detailsShardSize, searchManifestVersion, searchPageSize } from "../search/types.ts";
 import type { ConversationDetails, SearchManifest } from "../search/types.ts";
-import { hasNewArchive } from "./archive-data.ts";
+import { hasNewSearchPage } from "./search-revision.ts";
 import { decodeGzip } from "./gzip.ts";
 import type { Label } from "./labels.ts";
 import { appendHighlightedText, highlightTerms } from "./search-highlight.ts";
@@ -62,22 +62,24 @@ function afterPaint() {
   });
 }
 
-export function setupSearch(dialog: HTMLDialogElement, translate: (label: Label) => string) {
-  const query = dialog.querySelector<HTMLInputElement>("#search-query")!;
-  const code = dialog.querySelector<HTMLInputElement>("#search-code")!;
-  const order = dialog.querySelector<HTMLSelectElement>("#search-order")!;
-  const list = dialog.querySelector<HTMLOListElement>("#search-results")!;
-  const status = dialog.querySelector<HTMLElement>("#search-status")!;
-  const limited = dialog.querySelector<HTMLElement>("#search-limited")!;
-  const unavailable = dialog.querySelector<HTMLElement>("#search-unavailable")!;
-  const retry = dialog.querySelector<HTMLButtonElement>("#search-retry")!;
-  const pagination = dialog.querySelector<HTMLElement>("#search-pagination")!;
-  const pageCount = dialog.querySelector<HTMLElement>("#search-page-count")!;
-  const previous = dialog.querySelector<HTMLButtonElement>("#search-previous")!;
-  const next = dialog.querySelector<HTMLButtonElement>("#search-next")!;
-  const manifestUrl = new URL(dialog.dataset.manifest!, location.href);
+export function setupSearch(main: HTMLElement, translate: (label: Label) => string) {
+  const query = main.querySelector<HTMLInputElement>("#search-query")!;
+  const code = main.querySelector<HTMLInputElement>("#search-code")!;
+  const order = main.querySelector<HTMLSelectElement>("#search-order")!;
+  const list = main.querySelector<HTMLOListElement>("#search-results")!;
+  const status = main.querySelector<HTMLElement>("#search-status")!;
+  const limited = main.querySelector<HTMLElement>("#search-limited")!;
+  const unavailable = main.querySelector<HTMLElement>("#search-unavailable")!;
+  const retry = main.querySelector<HTMLButtonElement>("#search-retry")!;
+  const pagination = main.querySelector<HTMLElement>("#search-pagination")!;
+  const pageCount = main.querySelector<HTMLElement>("#search-page-count")!;
+  const previous = main.querySelector<HTMLButtonElement>("#search-previous")!;
+  const next = main.querySelector<HTMLButtonElement>("#search-next")!;
+  const copyStatus = main.querySelector<HTMLElement>("#copy-status")!;
+  const manifestUrl = new URL(main.dataset.manifest!, location.href);
   const base = new URL(".", manifestUrl).href;
   const details = new Map<string, Promise<ConversationDetails[]>>();
+  const copyTimers = new WeakMap<HTMLButtonElement, ReturnType<typeof setTimeout>>();
 
   let data: SearchData | undefined;
   let active: ActiveSearch | undefined;
@@ -91,7 +93,6 @@ export function setupSearch(dialog: HTMLDialogElement, translate: (label: Label)
   let debounce: ReturnType<typeof setTimeout> | undefined;
   let watchdog: ReturnType<typeof setTimeout> | undefined;
   let composing = false;
-  let scroll = 0;
   let searchStatus: { state: SearchState; count: number; page: number } = { state: "loading", count: 0, page: 0 };
   let tokenizer: Promise<(text: string) => string[]> | undefined;
   let icuAttempts = 0;
@@ -154,15 +155,57 @@ export function setupSearch(dialog: HTMLDialogElement, translate: (label: Label)
 
   updateControls();
 
+  async function copyUrl(button: HTMLButtonElement, url: string) {
+    copyStatus.textContent = "";
+    let label: Label = "copied";
+    try {
+      if (navigator.clipboard) await navigator.clipboard.writeText(url);
+      else {
+        const field = document.createElement("textarea");
+        field.value = url;
+        field.className = "clipboard-field";
+        document.body.append(field);
+        try {
+          field.select();
+          if (!document.execCommand("copy")) throw new Error("Clipboard unavailable");
+        } finally {
+          field.remove();
+          if (document.activeElement === document.body) button.focus({ preventScroll: true });
+        }
+      }
+    } catch {
+      label = "copyFailed";
+    }
+    if (!button.isConnected) return;
+    clearTimeout(copyTimers.get(button));
+    button.dataset.i18n = label;
+    button.textContent = translate(label);
+    copyStatus.textContent = translate(label);
+    copyTimers.set(button, setTimeout(() => {
+      button.dataset.i18n = "copyUrl";
+      button.textContent = translate("copyUrl");
+    }, 2000));
+  }
+
   function display(results: ConversationDetails[], terms: readonly string[] = []) {
+    copyStatus.textContent = "";
     list.replaceChildren(...results.map((conversation) => {
       const item = document.createElement("li");
       const link = document.createElement("a");
       link.href = conversation.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
       appendHighlightedText(link, conversation.title, terms);
       const description = document.createElement("p");
       appendHighlightedText(description, conversation.description, terms);
-      item.append(link, description);
+      const copy = document.createElement("button");
+      copy.type = "button";
+      copy.className = "copy-url";
+      copy.dataset.i18n = "copyUrl";
+      copy.textContent = translate("copyUrl");
+      copy.addEventListener("click", () => void copyUrl(copy, conversation.url));
+      item.append(link, copy);
+      if (conversation.description) item.append(description);
       return item;
     }));
   }
@@ -172,7 +215,8 @@ export function setupSearch(dialog: HTMLDialogElement, translate: (label: Label)
     if (!pending) {
       pending = fetchJson(new URL(file, base), cache).then((value: unknown) => {
         if (!Array.isArray(value) || value.length > limit || value.some((conversation) => !conversation ||
-            typeof conversation.title !== "string" || typeof conversation.description !== "string" || typeof conversation.url !== "string")) {
+            typeof conversation.title !== "string" || typeof conversation.description !== "string" || typeof conversation.url !== "string" ||
+            !/^https:\/\/chatgpt\.com\/c\/[\w.!~*'()%-]+$/.test(conversation.url))) {
           throw new Error("Invalid search details");
         }
         return value as ConversationDetails[];
@@ -246,6 +290,7 @@ export function setupSearch(dialog: HTMLDialogElement, translate: (label: Label)
       if (!isRequested()) return;
       search.pendingPage = undefined;
       display(conversations, highlightTerms(search.terms));
+      if (pending && page !== searchStatus.page) focusResults();
       setStatus("title-only", result.count, page);
     } catch {
       if (isRequested()) {
@@ -269,7 +314,7 @@ export function setupSearch(dialog: HTMLDialogElement, translate: (label: Label)
     updateControls();
     if (active?.terms.length) showFallback(active);
     const failedData = data;
-    void hasNewArchive().then((updated) => {
+    void hasNewSearchPage().then((updated) => {
       if (updated && workerFailed && data === failedData) requireReload();
     });
   }
@@ -289,6 +334,7 @@ export function setupSearch(dialog: HTMLDialogElement, translate: (label: Label)
       if (!isRequested()) return;
       display(conversations, highlightTerms(search.terms));
       search.pendingPage = undefined;
+      if (pending && pending.page !== searchStatus.page) focusResults();
       setStatus("complete", result.count, pending?.page ?? 1);
     } catch {
       if (isRequested()) failWorker();
@@ -376,6 +422,11 @@ export function setupSearch(dialog: HTMLDialogElement, translate: (label: Label)
     debounce = setTimeout(() => void runSearch(search, raw), 200);
   }
 
+  function focusResults() {
+    list.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }
+
   function changePage(offset: number) {
     const search = active;
     if (!search || !isCurrent(search) ||
@@ -417,7 +468,7 @@ export function setupSearch(dialog: HTMLDialogElement, translate: (label: Label)
       workerFailed = false;
       handleInput(cache);
     } catch {
-      if (await hasNewArchive()) requireReload();
+      if (await hasNewSearchPage()) requireReload();
       else {
         loadFailed = true;
         if (!previous) setStatus("error");
@@ -449,22 +500,6 @@ export function setupSearch(dialog: HTMLDialogElement, translate: (label: Label)
   previous.addEventListener("click", () => changePage(-1));
   next.addEventListener("click", () => changePage(1));
   retry.addEventListener("click", () => void refresh(true));
-  dialog.addEventListener("scroll", () => { if (dialog.open) scroll = dialog.scrollTop; }, { passive: true });
-  dialog.addEventListener("close", () => {
-    if (composing) {
-      composing = false;
-      handleInput();
-    }
-  });
   document.addEventListener("interface-language", renderStatus);
-
-  return () => {
-    if (!dialog.open) {
-      const savedScroll = scroll;
-      dialog.showModal();
-      query.focus({ preventScroll: true });
-      dialog.scrollTop = savedScroll;
-    }
-    if (!data && !loadFailed) void refresh();
-  };
+  void refresh();
 }

@@ -4,8 +4,6 @@ export interface SourceRef {
   asset_pointer_links?: (string | import("../archive/chatgpt.ts").Part)[];
   type?: string;
   url?: string;
-  title?: string;
-  name?: string;
   id?: string;
   ref?: string;
   ref_id?: string;
@@ -36,10 +34,6 @@ export function webUrl(value: unknown): string | undefined {
 export function restoreReferences(text: string, sources: SourceRef[], entries: SourceRef[]): Reference[] {
   const references: Reference[] = [];
   const byDestination = new Map<string, Reference>();
-  const searchTitles = new Map(entries.flatMap((entry) => {
-    const url = webUrl(entry?.url);
-    return url && entry.title ? [[url, entry.title] as const] : [];
-  }));
   function visit(source: SourceRef, inherited: string[] = [], depth = 0) {
     if (!source || source.type === "hidden" || depth > 8) return;
     const marker = source.matched_text ?? (Number.isInteger(source.start_idx) && Number.isInteger(source.end_idx)
@@ -52,13 +46,10 @@ export function restoreReferences(text: string, sources: SourceRef[], entries: S
     const url = webUrl(source.url ?? source.cloud_doc_url ?? (fromAlt ? fromAlt[2] : undefined));
     const fileId = source.type === "file" && (source.id ?? source.library_file_id);
     if (url || typeof fileId === "string") {
-      const label = source.title || source.name || (url && searchTitles.get(url)) ||
-        (fromAlt ? fromAlt[1] : undefined) || (url ? new URL(url).hostname : fileId as string);
       const destination = url ?? `file:${fileId}`;
       const known = byDestination.get(destination);
-      const attachment = typeof fileId === "string" ? `file-service://${fileId}` : undefined;
-      const ref = known ?? { label, url, attachment };
-      ref.keys = [...new Set([...(ref.keys ?? []), ...keys, ...(typeof fileId === "string" ? [fileId] : [])])];
+      const ref = known ?? { url, keys: [] };
+      ref.keys = [...new Set([...ref.keys, ...keys, ...(typeof fileId === "string" ? [fileId] : [])])];
       if (!known) {
         byDestination.set(destination, ref);
         references.push(ref);

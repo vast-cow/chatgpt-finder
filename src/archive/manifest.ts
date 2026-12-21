@@ -3,6 +3,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const manifestName = "export_manifest.json";
 interface LogicalFile { files: string[] }
+type ArchiveInput = "conversations.json" | "library_files.json";
 
 function validPath(name: unknown): name is string {
   return typeof name === "string" && Boolean(name) && !/[\\\0]/.test(name) &&
@@ -31,7 +32,7 @@ export async function openArchives(directory: string, signal: AbortSignal) {
     }
     return { archives: [archive], multiple: false };
   }
-  if (!names.length) throw new Error(`No archive exports found in ${directory}.`);
+  if (!names.length) throw new Error(`No archive exports found in ${directory}. Expected a manifest for ChatGPT conversations.json.`);
   const archives: Archive[] = [];
   for (const name of names) {
     signal.throwIfAborted();
@@ -69,29 +70,23 @@ export async function openArchive(directory: string) {
   if (!logical || typeof logical !== "object" || Array.isArray(logical)) {
     throw new Error("Missing logical_files in export_manifest.json.");
   }
-  const files = (name: string): string[] => Object.hasOwn(logical, name) ? logical[name].files : [];
-  const assetPaths = new Map<string, string>();
+  const files = (name: ArchiveInput): string[] => Object.hasOwn(logical, name) ? logical[name].files : [];
   // A listed child manifest belongs to this export, like any other listed file.
   const internalDirectories = new Map<string, boolean>();
   for (const [key, entry] of Object.entries(logical)) {
     const paths = entry?.files;
-    if (!Array.isArray(paths) || !paths.every(validPath) || new Set(paths).size !== paths.length) {
+    if ((key === "conversations.json" || key === "library_files.json") &&
+        (!Array.isArray(paths) || !paths.every(validPath) || new Set(paths).size !== paths.length)) {
       throw new Error(`Invalid manifest entry for ${key}.`);
     }
-    for (const path of paths) {
+    for (const path of Array.isArray(paths) ? paths.filter(validPath) : []) {
       const slash = path.indexOf("/");
       if (slash < 0) continue;
       const name = path.slice(0, slash);
       if (!internalDirectories.get(name)) internalDirectories.set(name, path.slice(slash + 1) === manifestName);
     }
-    if (!/^(?:file[-_]|.*\.(?:dat|png|jpe?g|webp|gif|avif)$)/i.test(key)) continue;
-    if (paths.length === 1) assetPaths.set(key, paths[0]);
-    for (const path of paths) assetPaths.set(path, path);
   }
-  if (!files("conversations.json").length && !files("codex.json").length) {
-    throw new Error("The export manifest lists no conversation files.");
-  }
-  return { locate, read, files, assetPaths, internalDirectories };
+  return { read, files, internalDirectories };
 }
 
 export type Archive = Awaited<ReturnType<typeof openArchive>>;

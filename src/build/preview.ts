@@ -2,15 +2,13 @@ import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createHash } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
-import { createReadStream } from "node:fs";
 import { isIP, isIPv6 } from "node:net";
-import { pipeline } from "node:stream/promises";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzip } from "node:zlib";
 import { parseArgs, promisify } from "node:util";
 import { siteBase } from "../../site.config.ts";
-import { attachmentPath, cacheControlFor, headersFile, noStore, revalidate } from "./cache-policy.ts";
+import { cacheControlFor, revalidate } from "./cache-policy.ts";
 
 const preview = siteBase();
 let host = "0.0.0.0";
@@ -51,12 +49,7 @@ const mediaTypes: Record<string, string> = {
   ".json": "application/json; charset=utf-8",
   ".txt": "text/plain; charset=utf-8",
   ".wasm": "application/wasm",
-  ".woff2": "font/woff2",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".gif": "image/gif",
-  ".webp": "image/webp",
-  ".avif": "image/avif",
+
 };
 
 function fileFor(path: string) {
@@ -69,8 +62,8 @@ function fileFor(path: string) {
   }
   if (segments.some((segment) => segment === "." || segment === ".." || /[\/\\\0]/.test(segment))) return;
   const file = segments.join("/").replace(/\/{2,}/g, "/").replace(/^\//, "");
-  if (file === headersFile) return;
-  return file || "index.html";
+  if (!file || file === "index.html") return "index.html";
+  if (file.startsWith("assets/") || file.startsWith("search/")) return file;
 }
 
 function sendNotModified(request: IncomingMessage, response: ServerResponse, hash?: string): boolean {
@@ -92,25 +85,6 @@ async function respond(request: IncomingMessage, response: ServerResponse) {
   const file = fileFor(path);
   response.setHeader("X-Content-Type-Options", "nosniff");
   response.setHeader("Cache-Control", revalidate);
-  if (file?.startsWith("attachments/")) {
-    const attachment = attachmentPath.exec(file);
-    const target = join(directory, file);
-    const info = attachment && await stat(target).catch(() => undefined);
-    if (!attachment || !info?.isFile()) {
-      response.writeHead(404).end();
-      return;
-    }
-    const extension = extname(file);
-    const cacheControl = cacheControlFor(file);
-    response.setHeader("Cache-Control", cacheControl);
-    if (sendNotModified(request, response, cacheControl === noStore ? undefined : attachment[1])) return;
-    response.setHeader("Content-Type", mediaTypes[extension] ?? "application/octet-stream");
-    response.setHeader("Content-Length", info.size);
-    if (extension === ".bin") response.setHeader("Content-Disposition", "attachment");
-    if (request.method === "HEAD") response.end();
-    else await pipeline(createReadStream(target), response);
-    return;
-  }
   let contents = file ? await readFile(join(directory, file)).catch((error: NodeJS.ErrnoException) => {
     if (["ENOENT", "ENOTDIR", "EISDIR"].includes(error.code ?? "")) return;
     throw error;
@@ -125,9 +99,8 @@ async function respond(request: IncomingMessage, response: ServerResponse) {
     return;
   }
   const extension = extname(file);
-  const font = extension === ".woff2";
   response.setHeader("Content-Type", precompressed ? "application/gzip" : mediaTypes[extension] ?? "application/octet-stream");
-  if (!precompressed && !font && contents.byteLength > 512 && /(?:^|,\s*)gzip(?:\s*;\s*q=(?!0(?:\.0*)?(?:\s*,|$))[\d.]+)?(?:\s*,|$)/i.test(request.headers["accept-encoding"] ?? "")) {
+  if (!precompressed && contents.byteLength > 512 && /(?:^|,\s*)gzip(?:\s*;\s*q=(?!0(?:\.0*)?(?:\s*,|$))[\d.]+)?(?:\s*,|$)/i.test(request.headers["accept-encoding"] ?? "")) {
     contents = await compress(contents);
     response.setHeader("Content-Encoding", "gzip");
   }

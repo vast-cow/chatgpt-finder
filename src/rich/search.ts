@@ -14,7 +14,7 @@ import { parseAssistant } from "./syntax.ts";
 import type { ChatNode, ChatTag, ChatToken } from "./syntax.ts";
 import { attributesOf } from "./template.ts";
 import { literal, record } from "./values.ts";
-import { planWidgets } from "./widget.ts";
+import { classifyDynamicComponents } from "./dynamic-components.ts";
 import { bindingTags } from "./widget-tags.ts";
 
 const empty: SearchText = { text: "", headings: "", code: "" };
@@ -64,11 +64,11 @@ function svgText(node: ChatTag) {
 }
 
 export function assistantSearch(
-  source: string, resources: MediaResource[], references: Reference[], hasAttachment: (url: string) => boolean,
+  source: string, resources: MediaResource[], references: Reference[],
 ): SearchText {
   const parsed = parseAssistant(source);
-  const { widgets, consumed } = planWidgets(parsed.children);
-  const { children } = materializeTree(parsed.children, widgets, consumed);
+  const { blocks, consumed } = classifyDynamicComponents(parsed.children);
+  const children = materializeTree(parsed.children, blocks, consumed);
   const tokenCounts = new Map<string, number>();
   visitChat(parsed.children, (node) => {
     if (node.type === "chatToken") tokenCounts.set(node.name, 1 + (tokenCounts.get(node.name) ?? 0));
@@ -142,10 +142,10 @@ export function assistantSearch(
     const title = attribute(attributes, "title") || attribute(attributes, "value") || attribute(attributes, "query");
     if (content.text || title) return { ...content, text: content.text || title };
     const id = attribute(attributes, "ref");
-    const candidates = id ? references.filter((ref) => ref.keys?.includes(id)) : [];
+    const candidates = id ? references.filter((ref) => ref.keys.includes(id)) : [];
     const rawUrl = attribute(attributes, "url");
     const url = webUrl(rawUrl) ?? (candidates.length === 1 ? candidates[0].url : undefined);
-    return { ...content, text: hasAttachment(rawUrl) ? "archive.invalid" : url ? new URL(url).hostname : "" };
+    return { ...content, text: url ? new URL(url).hostname : "" };
   }
 
   return extractNodes(children);

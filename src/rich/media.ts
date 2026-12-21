@@ -1,6 +1,3 @@
-import { english } from "../client/labels.ts";
-import { escapeHtml as h } from "../templates/html.ts";
-import { label } from "../templates/shared.ts";
 import type { ChatTag, ChatToken } from "./syntax.ts";
 import { mediaTags } from "./markup.ts";
 import { webUrl } from "./references.ts";
@@ -146,26 +143,6 @@ interface MediaSearchContext {
   uniqueToken: (name: string) => boolean;
 }
 
-export interface MediaContext extends MediaSearchContext {
-  attachment: (source: string) => { href: string; image: boolean; name: string } | undefined;
-  mediaPage: string;
-}
-
-const kindLabel = {
-  images: "images", products: "products", product: "products", places: "locations", links: "externalLinks",
-  video: "video", forecast: "forecast",
-} as const;
-
-function remoteFrame(url: string, alt: string, aspect: string, page: string) {
-  const fragment = encodeURIComponent(JSON.stringify({ url, alt }));
-  return `<iframe class="rich-media-image" loading="lazy" sandbox="allow-scripts" referrerpolicy="no-referrer" title="${h(alt || english.images)}" src="${h(page + "#" + fragment)}" style="aspect-ratio:${aspect}"></iframe>`;
-}
-
-function coordinateLink(item: MediaItem) {
-  if (item.latitude === undefined || item.longitude === undefined) return;
-  return `https://www.openstreetmap.org/?mlat=${item.latitude}&mlon=${item.longitude}#map=15/${item.latitude}/${item.longitude}`;
-}
-
 function deduplicate(items: MediaItem[]) {
   const unique = new Map<string, MediaItem>();
   for (const row of items) {
@@ -176,7 +153,7 @@ function deduplicate(items: MediaItem[]) {
   return [...unique.values()];
 }
 
-function resolveMedia(node: ChatTag | ChatToken, ctx: MediaSearchContext) {
+export function mediaSearch(node: ChatTag | ChatToken, ctx: MediaSearchContext) {
   if (node.type === "chatTag" && !mediaTags.has(node.name)) return;
   const attrs = node.type === "chatTag" ? attributesOf(node) : {};
   const fields = node.type === "chatToken" ? parts(node) : [];
@@ -229,44 +206,7 @@ function resolveMedia(node: ChatTag | ChatToken, ctx: MediaSearchContext) {
   const heading = title ?? groups[0]?.title;
   const text = [heading, ...rows.flatMap((item) => [item.name, item.description, item.query, item.price, item.location])]
     .filter(Boolean).join(" ");
-  return { attrs, payload, kind, heading, rows, text, headings: heading ?? "" };
-}
-
-export function mediaSearch(node: ChatTag | ChatToken, ctx: MediaSearchContext) {
-  const result = resolveMedia(node, ctx);
-  if (result) return { text: result.text, headings: result.headings };
-}
-
-export function renderMedia(node: ChatTag | ChatToken, ctx: MediaContext) {
-  const result = resolveMedia(node, ctx);
-  if (!result) return;
-  const { attrs, payload, kind, heading, rows, text, headings } = result;
-  const role = kindLabel[kind as keyof typeof kindLabel];
-  const ratioValue = attrs.aspectRatio ?? payload.aspect_ratio;
-  const ratio = typeof ratioValue === "string" && /^\d+(?:\.\d+)?\s*[:/]\s*\d+(?:\.\d+)?$/.test(ratioValue) ? ratioValue.replace(":", "/") : "16/9";
-  const width = typeof attrs.maxWidth === "number" ? `${attrs.maxWidth}px` : str(attrs.maxWidth);
-  const groupStyle = width && /^(?:\d+(?:\.\d+)?(?:px|rem|%)?)$/.test(width)
-    ? ` style="max-width:${h(/^[\d.]+$/.test(width) ? width + "px" : width)}"` : "";
-  const cards = rows.map((item) => {
-    const local = item.pointer ? ctx.attachment(item.pointer) : undefined;
-    const name = item.name ?? item.query ?? item.location;
-    const alt = name ?? item.description ?? "";
-    const image = local?.image ? `<img class="rich-media-image" loading="lazy" decoding="async" src="${h(local.href)}" alt="${h(alt || local.name)}">` :
-      item.image ? remoteFrame(item.image, alt, ratio, ctx.mediaPage) : "";
-    const destination = item.url ?? (kind === "places" ? coordinateLink(item) : undefined) ?? item.image ?? local?.href;
-    const coordinates = item.latitude !== undefined && item.longitude !== undefined ? `${item.latitude}, ${item.longitude}` : "";
-    const unavailable = kind === "images" && !image ? `<span class="rich-media-status">${label("imageUnavailable")}</span>` : "";
-    const renderedName = name ? h(name) : "";
-    return `<li>${image}${destination ? `<a href="${h(destination)}" rel="noreferrer">${renderedName || label(kind === "images" ? "openImage" : "openExternal")}</a>` : renderedName}${
-      item.price ? `<span class="rich-media-price">${h(item.price)}</span>` : ""}${
-      [item.location !== name ? item.location : "", coordinates, item.description].filter(Boolean)
-        .map((detail) => `<span class="rich-media-detail">${h(detail!)}</span>`).join("")}${unavailable}</li>`;
-  }).join("");
-  return {
-    html: `<section class="rich-media rich-media-${kind}"${groupStyle}><header>${heading ? h(heading) : label(role)}</header>${
-      cards ? `<ul>${cards}</ul>` : `<p>${label("richUnavailable")}</p>`}</section>`,
-    text, headings,
-  };
+  return { text, headings: heading ?? "" };
 }
 
 export function mediaToken(name: string) {

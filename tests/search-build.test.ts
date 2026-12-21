@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { appendFile, lstat, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { availableParallelism } from "node:os";
+import { lstat, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
@@ -64,7 +63,6 @@ async function interruptionFixture(t: TestContext) {
   assert.equal(result.status, 0, result.stderr);
   const preserved = [
     join(fixture.output, "search/manifest.json.gz"),
-    join(fixture.cache, "render/conversations", cacheName("chatgpt/first")),
     join(fixture.cache, "search/chrome", cacheName("chatgpt/first")),
     join(fixture.cache, "search/icu4x", cacheName("chatgpt/first")),
   ];
@@ -72,7 +70,7 @@ async function interruptionFixture(t: TestContext) {
   const before = await snapshot();
   const assertPreserved = async () => {
     assert.deepEqual(await snapshot(), before);
-    assert.deepEqual((await readdir(fixture.cache)).sort(), ["render", "search"]);
+    assert.deepEqual((await readdir(fixture.cache)).sort(), ["search"]);
   };
   return { ...fixture, browser, assertPreserved };
 }
@@ -105,54 +103,6 @@ function runningBuild(t: TestContext, fixture: Awaited<ReturnType<typeof createB
   };
 }
 
-test("SIGINT drains an active rendering worker and releases the build and clean lock", {
-  timeout: 30_000, skip: availableParallelism() < 2,
-}, async (t) => {
-  const fixture = await interruptionFixture(t);
-  const { directory, cache } = fixture;
-  await fixture.writeChat("second", "Unpublished text");
-  const ready = join(directory, "rendering");
-  const interrupted = join(directory, "interrupted");
-  const resume = join(directory, "resume-rendering");
-  const completed = join(directory, "render-write-completed");
-  const worker = join(directory, "src/build/render-worker.ts");
-  const source = await readFile(worker, "utf8");
-  const beforeSpill = "  const file = await spillResult";
-  assert.ok(source.includes(beforeSpill));
-  await writeFile(worker, source.replace(beforeSpill, `
-  const { existsSync } = await import("node:fs");
-  const { setTimeout: delay } = await import("node:timers/promises");
-  await writeFile(${JSON.stringify(ready)}, "");
-  while (!existsSync(${JSON.stringify(resume)})) await delay(10);
-  await writeFile(options.work + "/render-finishing.tmp", "completed write");
-  await writeFile(${JSON.stringify(completed)}, "");
-${beforeSpill}`).replace('import { readFile, rm }', 'import { readFile, rm, writeFile }'));
-  await appendFile(join(directory, "site.config.ts"), `
-    render.concurrency = 2;
-    if ((await import("node:worker_threads")).isMainThread) {
-      const { writeFileSync } = await import("node:fs");
-      process.once("SIGINT", () => writeFileSync(${JSON.stringify(interrupted)}, ""));
-    }
-  `);
-  const running = runningBuild(t, fixture);
-  await running.waitFor(ready);
-  assert.ok(running.child.kill("SIGINT"));
-  await running.waitFor(interrupted);
-  for (const command of ["main", "clean"]) {
-    const competing = spawnSync(process.execPath, [`src/build/${command}.ts`], { cwd: directory, encoding: "utf8" });
-    assert.equal(competing.status, 1, competing.error?.message ?? competing.stderr);
-    assert.match(competing.stderr, /^A build or clean is already in progress\./);
-  }
-  assert.ok((await readdir(cache)).some((name) => name.startsWith("build-")));
-  await writeFile(resume, "");
-  const result = await running.finished;
-  assert.equal(result.code, 130, result.stderr);
-  assert.equal(result.signal, null);
-  assert.equal(result.stderr.trim(), "Build interrupted by SIGINT.");
-  assert.equal(await readFile(completed, "utf8"), "");
-  await fixture.assertPreserved();
-});
-
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   test(`${signal} stops the search browser and allows the next build`, { timeout: 30_000 }, async (t) => {
     const fixture = await interruptionFixture(t);
@@ -168,6 +118,11 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     const running = runningBuild(t, fixture);
     const browserPid = Number(await running.waitFor(ready, true));
     assert.ok(Number.isSafeInteger(browserPid) && browserPid > 0);
+    for (const command of ["main", "clean"]) {
+      const competing = spawnSync(process.execPath, [`src/build/${command}.ts`], { cwd: directory, encoding: "utf8" });
+      assert.equal(competing.status, 1, competing.error?.message ?? competing.stderr);
+      assert.match(competing.stderr, /^A build or clean is already in progress\./);
+    }
     assert.ok(running.child.kill(signal));
     const result = await running.finished;
     assert.equal(result.code, signal === "SIGINT" ? 130 : 143, result.stderr);
@@ -216,7 +171,7 @@ test("a Linux build recovers the previous dist after SIGKILL during publication"
   const rebuilt = fixture.build();
   assert.equal(rebuilt.status, 0, rebuilt.stderr);
   assert.match(rebuilt.stdout, /Built 2 ChatGPT/);
-  assert.deepEqual((await readdir(cache)).sort(), ["render", "search"]);
+  assert.deepEqual((await readdir(cache)).sort(), ["search"]);
 });
 
 test("recovery leaves multiple possible backups in place for build and clean", async (t) => {
@@ -275,7 +230,7 @@ test("a gzip failure preserves the published archive", async (t) => {
   const helper = join(fixture.directory, "src/build/json.ts");
   const source = await readFile(helper, "utf8");
   assert.ok(source.includes("level: 9"));
-  await writeFile(helper, source.replace("level: 9", 'level: json.includes("chatgpt/second") ? 10 : 9'));
+  await writeFile(helper, source.replace("level: 9", 'level: json.includes("chatgpt.com/c/second") ? 10 : 9'));
   await fixture.writeChat("second", "Unpublished text");
   const failed = fixture.build();
   assert.equal(failed.status, 1, failed.stdout + failed.stderr);
@@ -375,7 +330,7 @@ test("browser configuration failures and invalid responses preserve published ou
     assert.deepEqual((await readdir(cache).catch((error) => {
       if (error.code === "ENOENT") return [];
       throw error;
-    })).filter((name) => name !== "render"), []);
+    })), []);
   }
 });
 

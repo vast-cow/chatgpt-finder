@@ -1,10 +1,11 @@
-import type { Attachment, Conversation, Message } from "../archive/types.ts";
+import type { Conversation } from "../archive/types.ts";
 import { pathSegment } from "../archive/types.ts";
 import { english } from "../client/labels.ts";
 import { markdownSearch, titleText } from "../markdown/search.ts";
 import { assistantSearch } from "../rich/search.ts";
 import type { DisplayDocument, SearchDocument } from "../search/types.ts";
 
+// Retain the existing ChatGPT segmentation cache keys.
 export function searchId(id: string) {
   return `chatgpt/${pathSegment(id)}`;
 }
@@ -16,33 +17,17 @@ function excerpt(value: string) {
 }
 
 export function extractConversation(
-  conversation: Conversation, id = searchId(conversation.id), existingAttachmentPaths: ReadonlySet<string> = new Set(),
+  conversation: Conversation, id = searchId(conversation.id),
 ): { meta: DisplayDocument; search: SearchDocument } {
-  const { messages } = conversation;
-  const selected = new Set(conversation.selected);
   const title = titleText(conversation.title || english.untitled);
   const url = `https://chatgpt.com/c/${encodeURIComponent(conversation.id)}`;
   const body: string[] = [], headings: string[] = [], code: string[] = [];
   let opening: string | undefined;
   let lastDate: string | undefined;
 
-  function hasAttachment(message: Message, url: string) {
-    if (!/^sandbox:\/|^(?:sediment|file-service):\/\//i.test(url)) return false;
-    let name: string;
-    try { name = decodeURIComponent(url.split(/[?#]/, 1)[0].split("/").at(-1)!); }
-    catch { return false; }
-    const exists = ({ path }: Attachment) => path !== undefined && existingAttachmentPaths.has(path);
-    if (message.attachments.some((file) => file.name === name && exists(file))) return true;
-    const attachments = messages.flatMap((item) => item.attachments).filter(exists);
-    if (attachments.some((file) => file.path === name || file.path === name + ".dat")) return true;
-    const paths = new Set(attachments.filter((file) => file.name === name).map((file) => file.path));
-    return paths.size === 1;
-  }
-
-  for (const message of messages) {
-    if (!selected.has(message.id)) continue;
+  for (const message of conversation.messages) {
     const content = message.role === "assistant"
-      ? assistantSearch(message.markdown, message.media ?? [], message.references ?? [], (url) => hasAttachment(message, url))
+      ? assistantSearch(message.markdown, message.media ?? [], message.references ?? [])
       : markdownSearch(message.markdown);
     body.push(content.text);
     headings.push(content.headings);

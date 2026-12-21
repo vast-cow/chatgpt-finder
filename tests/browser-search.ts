@@ -49,7 +49,9 @@ async function observeSearch(mixed: string): Promise<BrowserObservation> {
 
   async function open(mode: string, initial = "recent") {
     const frame = document.createElement("iframe");
-    frame.src = `./${mode}/`;
+    frame.src = `./${mode}/#?c=chatgpt/old-link&anchor=message-old`;
+    frame.width = "950";
+    frame.height = "650";
     const loaded = new Promise<void>((resolve) => frame.addEventListener("load", () => resolve(), { once: true }));
     document.body.append(frame);
     await loaded;
@@ -61,23 +63,15 @@ async function observeSearch(mixed: string): Promise<BrowserObservation> {
     const status = get("#search-status");
     const state = () => status.dataset.state;
     const links = () => [...doc.querySelectorAll("#search-results a")].map((link) => link.getAttribute("href")!);
-    const launch = get("#search-open");
     const retry = get<HTMLButtonElement>("#search-retry");
-    const dialog = get<HTMLDialogElement>("#search-dialog");
     const previous = get<HTMLButtonElement>("#search-previous");
     const next = get<HTMLButtonElement>("#search-next");
     const pageCount = get("#search-page-count");
     const pagination = get("#search-pagination");
     const language = get<HTMLSelectElement>("#ui-language");
-    if (mode === "live") {
-      const requests = await audit(mode);
-      verify(!Object.keys(requests).some((file) => file.startsWith("search/")),
-        "The archive requested search data before opening search.");
-    }
-    launch.click();
     await waitFor(() => state() === initial, `${mode} initial ${initial}`);
     return {
-      state, status, links, launch, retry, dialog, previous, next, pageCount, pagination, query, code, order, language,
+      state, status, links, retry, previous, next, pageCount, pagination, query, code, order, language, frame,
       setInput(value: string) {
         query.value = value;
         query.dispatchEvent(new Event("input"));
@@ -109,7 +103,52 @@ async function observeSearch(mixed: string): Promise<BrowserObservation> {
   const initial = Object.keys(await audit("live")).filter((file) => file.startsWith("search/")).sort();
   verify(initial.length === 2 && initial[0] === "search/manifest.json.gz" && /^search\/recent-/.test(initial[1]),
     `Unexpected initial files: ${initial}`);
+  const liveWindow = live.frame.contentWindow!;
+  verify(liveWindow.location.hash.includes("old-link") && !live.get("dialog, aside, .conversation"),
+    "A legacy fixed link did not open the regular search screen.");
+  verify(live.order.value === "full-text-first" && !live.code.checked, "Wrong default search controls.");
+  const theme = live.get<HTMLSelectElement>("#theme");
+  for (const value of ["dark", "light", "system"]) {
+    theme.value = value;
+    theme.dispatchEvent(new Event("change"));
+    verify(theme.ownerDocument.documentElement.dataset.theme === value, `Theme ${value} did not apply.`);
+  }
+  for (const width of [950, 320]) {
+    live.frame.width = String(width);
+    await pause(50);
+    const doc = live.query.ownerDocument;
+    verify(doc.documentElement.scrollWidth <= width && live.query.getBoundingClientRect().width > 200 &&
+      live.get(".search-options").getBoundingClientRect().width <= width, `Search overflows at ${width}px.`);
+    liveWindow.scrollTo(0, 450);
+    await pause(30);
+    verify(live.query.getBoundingClientRect().top >= 0 && live.get(".search-options").getBoundingClientRect().bottom < 190,
+      `Search controls went out of view at ${width}px.`);
+  }
+  live.frame.width = "950";
+  liveWindow.scrollTo(0, 0);
+  const copy = live.get<HTMLButtonElement>(".copy-url");
+  const title = live.get<HTMLAnchorElement>("#search-results a");
+  verify(title.href.startsWith("https://chatgpt.com/c/") && title.target === "_blank" &&
+    title.relList.contains("noopener") && title.relList.contains("noreferrer"), "Wrong conversation link.");
+  const copied: string[] = [];
+  let failCopy = false;
+  Object.defineProperty(liveWindow.navigator, "clipboard", {
+    configurable: true,
+    value: { async writeText(url: string) { if (failCopy) throw new Error("Denied"); copied.push(url); } },
+  });
+  copy.click();
+  await waitFor(() => copy.textContent === "Copied", "clipboard success");
+  verify(copied.join() === title.href && live.get("#copy-status").textContent === "Copied", "Wrong URL or copy status.");
+  failCopy = true;
+  copy.click();
+  await waitFor(() => copy.textContent === "Could not copy", "clipboard failure");
+  verify(copied.length === 1 && live.get("#copy-status").textContent === "Could not copy", "Copy failure was not announced.");
+
+  live.query.dispatchEvent(new Event("compositionstart"));
   live.setInput("DNS");
+  await pause(250);
+  verify(live.state() === "recent", "Search ran during IME composition.");
+  live.query.dispatchEvent(new Event("compositionend"));
   await waitFor(() => live.state() === "searching" && live.links().length > 0, "provisional DNS titles");
   verify(live.marks("a").some((mark) => mark?.toLowerCase() === "dns"), "Provisional title is missing its highlight");
   await waitFor(() => live.state() === "complete", "final DNS results");
@@ -137,8 +176,16 @@ async function observeSearch(mixed: string): Promise<BrowserObservation> {
   }
   verify(live.marks("a").length === 0 && live.links().length === 0, "Punctuation-only input matched conversations.");
   verify(!Object.keys(await audit("live")).some((file) => /\/icu\//.test(file)), "Native Intl search loaded ICU.");
+  const settings = await live.search("Linux", false, "title-first");
+  verify(settings.length > 0 && live.marks("p").some((mark) => mark?.toLowerCase() === "linux"),
+    "A first-question excerpt is missing its highlight.");
+  verify(liveWindow.localStorage.getItem("blog-search-order") === "title-first", "Sort order was not saved.");
   const cppResults = (await live.search("C++")).join();
   live.close();
+
+  const saved = await open("saved");
+  verify(saved.order.value === "title-first", "Saved sort order was not restored at startup.");
+  saved.close();
 
   for (const mode of ["icu", "icu-init", "icu-retry"]) {
     const ui = await open(mode);
@@ -204,12 +251,7 @@ async function observeSearch(mixed: string): Promise<BrowserObservation> {
     await waitFor(() => ui.state() === (mode === "incompatible" ? "reload" : "complete") && ui.retry.hidden,
       `${mode} retry`);
     if (mode === "updates") {
-      verify(ui.links().join() === "/#?c=chatgpt/new-title,/#?c=chatgpt/new-body", "Retry mixed in old indexes or details.");
-      ui.dialog.close();
-      await pause(20);
-      ui.launch.click();
-      await waitFor(() => ui.state() === "complete", "reopened updated results");
-      verify(ui.links().join() === "/#?c=chatgpt/new-title,/#?c=chatgpt/new-body", "Updated generation was lost on reopen.");
+      verify(ui.links().join() === "https://chatgpt.com/c/new-title,https://chatgpt.com/c/new-body", "Retry mixed in old indexes or details.");
     } else if (mode !== "incompatible") {
       verify(!ui.code.disabled && ui.links().length >= 2, `${mode} did not restore full text.`);
     }
@@ -240,6 +282,22 @@ async function observeSearch(mixed: string): Promise<BrowserObservation> {
   scale.next.click();
   await waitFor(() => scale.pageCount.textContent === "Page 2 of 500", "benchmark page 2");
   const pageChangeMs = performance.now() - paged;
+  const external = scale.get<HTMLAnchorElement>("#search-results a");
+  const savedSearch = scale.links().join();
+  const savedPage = scale.pageCount.textContent;
+  const scaleWindow = scale.frame.contentWindow!;
+  scaleWindow.scrollTo(0, 480);
+  const savedScroll = scaleWindow.scrollY;
+  let nativeLink = false;
+  scaleWindow.addEventListener("click", (event) => {
+    nativeLink = !event.defaultPrevented && event.target === external;
+    event.preventDefault(); // Avoid visiting ChatGPT from a test browser.
+  }, { once: true });
+  external.click();
+  verify(nativeLink && external.target === "_blank" && external.rel === "noopener noreferrer",
+    "The conversation click was intercepted or would navigate the same tab.");
+  verify(scale.query.value === "benchmark" && scale.links().join() === savedSearch && scale.pageCount.textContent === savedPage &&
+    scaleWindow.scrollY === savedScroll, "Opening a conversation changed the Finder state.");
   const after = await audit("scale");
   for (const [file, { requests }] of Object.entries(after)) {
     if (/\/((title|text|code)-|manifest\.json\.gz)/.test(file)) {
@@ -294,6 +352,7 @@ async function observeSearch(mixed: string): Promise<BrowserObservation> {
 function setUp(mode: string) {
   localStorage.clear();
   localStorage.setItem("blog-interface-language", "en");
+  if (mode === "saved") localStorage.setItem("blog-search-order", "title-first");
   if (mode === "limited") Object.defineProperty(window, "Worker", { value: undefined });
   if (mode === "icu" || mode === "icu-retry") {
     Object.defineProperty(Intl, "Segmenter", { value: undefined });
@@ -341,8 +400,8 @@ export async function checkBrowserSearch(config: SearchConfig, base: URL, output
     { ...empty, id: "new-title", title: [["dns", 1]] },
     { ...empty, id: "new-body", body: [["dns", 1]] },
   ], [
-    { id: "new-title", title: "DNS after publication", description: "", published: "2026-01-01", url: "/#?c=chatgpt/new-title" },
-    { id: "new-body", title: "Another new conversation", description: "", published: "2026-01-02", url: "/#?c=chatgpt/new-body" },
+    { id: "new-title", title: "DNS after publication", description: "", published: "2026-01-01", url: "https://chatgpt.com/c/new-title" },
+    { id: "new-body", title: "Another new conversation", description: "", published: "2026-01-02", url: "https://chatgpt.com/c/new-body" },
   ]);
   const scaleSearch = join(work, "scale-search");
   const display: DisplayDocument[] = [];
@@ -350,7 +409,7 @@ export async function checkBrowserSearch(config: SearchConfig, base: URL, output
   for (let i = 0; i < 10_000; i++) {
     const id = String(i);
     display.push({
-      id, title: `Benchmark conversation ${i}`, url: `/#?c=chatgpt/benchmark-${i}`,
+      id, title: `Benchmark conversation ${i}`, url: `https://chatgpt.com/c/benchmark-${i}`,
       description: `Synthetic conversation ${i} for measuring loading and result rendering with a large search index.`,
       published: new Date(Date.UTC(2000, 0, i + 1)).toISOString(),
     });
@@ -414,7 +473,7 @@ export async function checkBrowserSearch(config: SearchConfig, base: URL, output
         const file = rest.join("/");
         if (!directory) return reply("text/html", html.replace(/<script type="module"/, '<script src="./setup.js"></script><script type="module"'));
         if (directory === "setup.js") return reply("text/javascript", `(${setUp})(${JSON.stringify(mode)});`);
-        if (!["assets", "search", "list"].includes(directory) || !/^(?:(?:icu|[a-f0-9]{16})\/)?[\w.-]+$/.test(file)) {
+        if (!["assets", "search"].includes(directory) || !/^(?:(?:icu|[a-f0-9]{16})\/)?[\w.-]+$/.test(file)) {
           response.writeHead(404).end();
           return;
         }

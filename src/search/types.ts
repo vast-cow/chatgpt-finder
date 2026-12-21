@@ -28,7 +28,7 @@ export interface DisplayDocument extends ConversationDetails {
   published: string;
 }
 
-export const searchManifestVersion = 3;
+export const searchManifestVersion = 4;
 export const searchManifestFile = "manifest.json.gz";
 export const searchPageSize = 20;
 export const detailsShardSize = 64;

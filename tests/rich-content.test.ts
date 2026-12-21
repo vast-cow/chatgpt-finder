@@ -1,13 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { restoreChatGPT } from "../src/archive/chatgpt.ts";
-import type { Attachments } from "../src/archive/attachments.ts";
-import { renderConversation } from "../src/build/conversation.ts";
-import { createRenderers } from "../src/markdown/renderers.ts";
+import { extractConversation } from "../src/build/extract.ts";
 
-const files = { resolve: (_id: string, name: string) => ({ name }), forMessage: () => [] } as unknown as Attachments;
-
-async function renderRichFixture(assistant: string, metadata: object = {}, user = "<Cite ref='user-example'/>") {
+function extractRichFixture(assistant: string, metadata: object = {}, user = "<Cite ref='user-example'/>") {
   const conversation = restoreChatGPT({
     id: "synthetic", current_node: "assistant",
     mapping: {
@@ -15,15 +11,11 @@ async function renderRichFixture(assistant: string, metadata: object = {}, user 
       assistant: { parent: "user", message: { author: { role: "assistant" },
         content: { content_type: "text", parts: [assistant] }, metadata } },
     },
-  }, files);
-  const renderers = await createRenderers(undefined, "test");
-  try {
-    return await renderConversation(conversation, new URL("https://example.test/archive/"), renderers,
-      conversation.messages.map(() => []));
-  } finally { renderers.dispose(); }
+  });
+  return extractConversation(conversation);
 }
 
-test("renders assistant citations, links and writing while preserving code and the original text", async () => {
+test("extracts links, quotes, writing and code while excluding citation identifiers", () => {
   const source = [
     'Read <Cite refs={["turn1search2", "turn1search9"]}/> and citeturn1search2.',
     '<FileCite ref_id="turn2file1" line_range_start={3} line_range_end={7}/>',
@@ -35,21 +27,11 @@ test("renders assistant citations, links and writing while preserving code and t
     '~~~html\n<Cite ref="fenced-example"/>\ncitefenced\n~~~',
     '> A quote with <Link title="quoted label"/>',
   ].join("\n\n");
-  const result = await renderRichFixture(source, {
+  const result = extractRichFixture(source, {
     content_references: [{ type: "grouped_webpages", items: [{ refs: [{ turn_index: 1, ref_type: "search", ref_index: 2 }],
       url: "https://example.test/resolved" }] }],
     search_result_groups: [{ entries: [{ url: "https://example.test/resolved", title: "Resolved source" }] }],
   });
-  assert.match(result.html, /anchor=message-assistant-reference-1[^>]*title="turn1search2"|title="turn1search2"[^>]*anchor=message-assistant-reference-1/);
-  assert.match(result.html, /class="rich-citation" title="turn1search9">/);
-  assert.match(result.html, /title="turn2file1 · L3–7"/);
-  assert.match(result.html, /Example link<\/a>/);
-  assert.match(result.html, /<strong>Bold draft<\/strong> with <a[^>]*>nested link<\/a>/);
-  assert.match(result.html, /class="js-only copy-code"/);
-  assert.match(result.html, /<code>(?:&lt;|&#x3C;)Link title="inline example"\/?(?:&gt;|>)<\/code>/);
-  assert.match(result.html, /&lt;Cite ref='user-example'\/?&gt;|&#x3C;Cite ref='user-example'\/?\s*>/);
-  assert.match(result.html, /class="rich-source"/);
-  assert.match(result.html, /<blockquote>\s*<p>A quote with <span[^>]*>quoted label/);
   assert.match(result.search.headings, /Example draft/);
   assert.match(result.search.body, /Bold draft with nested link/);
   assert.doesNotMatch(result.search.body, /private-id|turn1search2|archiverichplaceholder/);
@@ -57,21 +39,18 @@ test("renders assistant citations, links and writing while preserving code and t
   assert.match(result.search.code, /const sample/);
 });
 
-test("keeps visible text when a block is incomplete and rejects unsafe link destinations", async () => {
-  const result = await renderRichFixture([
+test("keeps visible text when a block is incomplete and ignores citation identifiers", () => {
+  const result = extractRichFixture([
     '<WritingBlock id="test">', "Still readable.",
     '<Link url="javascript:alert(1)" title="Unsafe example"/>',
     '<Cite ref="unkeyed"/> unknown{"internal":"payload"}',
   ].join("\n\n"));
-  assert.match(result.html, /Still readable/);
-  assert.match(result.html, /class="rich-source"/);
-  assert.doesNotMatch(result.html, /href="javascript:/);
-  assert.match(result.html, /title="unkeyed"/);
+  assert.match(result.search.body, /Still readable/);
   assert.doesNotMatch(result.search.body, /internal|unkeyed/);
 });
 
-test("renders standalone and nested layout with safe typed styling and Markdown content", async () => {
-  const result = await renderRichFixture([
+test("extracts text from layout, tables and nested Markdown", () => {
+  const result = extractRichFixture([
     '<box border={{size:2, color:"info", style:"dashed"}} radius="lg" padding={{x:3,y:1}} gap={2} clip>',
     '<grid columns={2} gap="sm"><grid-item span={2}>',
     '<title size="xl">A panel title</title>',
@@ -88,29 +67,18 @@ test("renders standalone and nested layout with safe typed styling and Markdown 
     '<table-cell>Standalone cell</table-cell>',
     '<box>See `<text>literal text</text>`.</box>',
   ].join("\n"));
-  assert.match(result.html, /class="rich-box" style="[^"]*gap:8px[^"]*padding-inline:12px[^"]*border:2px dashed var\(--accent\)[^"]*overflow:hidden/);
-  assert.match(result.html, /class="rich-grid" style="[^"]*--rich-columns:2/);
-  assert.match(result.html, /<strong class="rich-title"[^>]*>A panel title<\/strong>/);
-  assert.match(result.html, /<strong>bold<\/strong>/);
-  assert.equal(result.requests[0]?.source, "x^2");
-  assert.match(result.html, /<table class="rich-table"><tbody>\s*<tr class="rich-table-row">\s*<th class="rich-table-cell">/);
-  assert.match(result.html, /<ol class="rich-list">\s*<li class="rich-list-item">/);
-  assert.match(result.html, /<table><tbody><tr><td class="rich-table-cell">/);
-  assert.match(result.html, /<code>&#x3C;text>literal text&#x3C;\/text><\/code>/);
-  assert.doesNotMatch(result.html, /style="[^"]*(?:https:\/\/example.test\/hidden|display:none)/);
   assert.match(result.search.headings, /A panel title/);
   assert.match(result.search.body, /Caption with an embedded link/);
   assert.doesNotMatch(result.search.body, /grid-item|unknown|archiverichplaceholder/);
 });
 
-test("recovers readable content below an unfinished nested layout", async () => {
-  const result = await renderRichFixture('<card><box gap={{unclosed:\n\nRemaining Markdown **inside**.');
-  assert.match(result.html, /Remaining Markdown <strong>inside<\/strong>/);
-  assert.match(result.html, /data-i18n="richSource"/);
+test("recovers readable content below an unfinished nested layout", () => {
+  const result = extractRichFixture('<card><box gap={{unclosed:\n\nRemaining Markdown **inside**.');
+  assert.match(result.search.body, /Remaining Markdown inside/);
 });
 
-test("evaluates static templates, SVG gradients, math and data-backed charts", async () => {
-  const result = await renderRichFixture([
+test("extracts static template, SVG and chart text while omitting math", () => {
+  const result = extractRichFixture([
     "{@body const width = 100; const vals = [{size: 20, name: 'Small'}, {size: 90, name: 'Large'}]}",
     '<card><title>Size comparison</title>',
     '<svg viewBox="0 0 100 90" width="100%">',
@@ -128,25 +96,12 @@ test("evaluates static templates, SVG gradients, math and data-backed charts", a
     '<Chart content={{chartType:"pie", nameKey:"category", valueKey:"n", data:[{category:"One",n:3},{category:"Two",n:5}]}}/>',
     '</card>',
   ].join("\n"));
-  assert.match(result.html, /<svg class="rich-svg"[^>]*viewBox="0 0 100 90"/);
-  assert.match(result.html, /<linearGradient id="message-assistant-rich-[^"]+-fill">/);
-  assert.match(result.html, /<rect x="10" y="12" width="81" height="10" fill="url\(#message-assistant-rich-[^"]+-fill\)">/);
-  assert.doesNotMatch(result.html, /<rect[^>]*onclick/);
-  assert.match(result.html, /<text x="10" y="20">Large 2<\/text>/);
-  assert.match(result.html, /width:20%/);
-  assert.match(result.html, /width:90%/);
-  assert.doesNotMatch(result.html, /archiverichplaceholder/);
-  assert.match(result.html, /background-color:#0369a1/);
-  assert.equal(result.requests[0]?.source, "\\frac{1}{2}");
-  assert.match(result.html, /rich-chart-annotation[^>]*>[\s\S]*Target<\/text>/);
-  assert.equal((result.html.match(/<figure class="rich-chart"/g) ?? []).length, 3);
-  assert.match(result.html, /<td>6 units<\/td>/);
   assert.match(result.search.body, /Small 1 Large 2[\s\S]*Wide[\s\S]*Chosen[\s\S]*Measured values/);
   assert.doesNotMatch(result.search.body, /Hidden|#each|const width|dataKey/);
 });
 
-test("rejects unsupported static execution and preserves recoverable content", async () => {
-  const result = await renderRichFixture([
+test("rejects unsupported static execution and preserves recoverable content", () => {
+  const result = extractRichFixture([
     '{@body const unsafe = globalThis.process}',
     '<box><text>{[].constructor.constructor("return 77")()}</text>',
     '{#each missing as entry}<text>Fallback label</text>{/each}',
@@ -154,14 +109,11 @@ test("rejects unsupported static execution and preserves recoverable content", a
     '<Chart content={{chartType:"unknown", data:[]}}/>',
     '</box>',
   ].join("\n"));
-  assert.match(result.html, /Fallback label/);
-  assert.match(result.html, /<use><\/use><rect style="stroke:blue">/);
-  assert.match(result.html, /data-i18n="richUnavailable"/);
   assert.doesNotMatch(result.search.body, /globalThis|constructor|chartType/);
 });
 
-test("restores media from metadata, handles older tokens, and keeps useful fallbacks", async () => {
-  const result = await renderRichFixture([
+test("restores media from metadata, handles older tokens, and keeps useful fallbacks", () => {
+  const result = extractRichFixture([
     '<AsyncImageGroup query={["Test landscape","Unavailable vista"]} aspectRatio="4:3" layout="grid"/>',
     '<AsyncImage query="An export without pixels" aspectRatio="16:9" maxWidth={240}/>',
     '<MapWidgetV2 title="Places to visit" points={[{ref:"turn0local0"}, {id:"point-two",name:"Second place",address:"10 Test Lane"}]} carousel/>',
@@ -181,20 +133,13 @@ test("restores media from metadata, handles older tokens, and keeps useful fallb
     { type: "nav_list", items: [{ title: "First article", url: "https://example.test/article" }] },
     { type: "webpage", refs: ["turn0search0"], title: "Source label", url: "https://example.test/source" },
   ] });
-  assert.match(result.html, /<iframe class="rich-media-image"[^>]*sandbox="allow-scripts"[^>]*src="\/archive\/media\.html#/);
-  assert.match(result.html, /data-i18n="imageUnavailable"/);
-  assert.match(result.html, /href="https:\/\/www.openstreetmap.org\/\?mlat=12\.3&amp;mlon=-45\.6[^"]*"/);
-  assert.match(result.html, /href="https:\/\/example.test\/product"[^>]*>Synthetic gadget<\/a>/);
-  assert.match(result.html, /href="https:\/\/example.test\/video"[^>]*>Archived clip<\/a>/);
-  assert.match(result.html, /href="https:\/\/example.test\/article"[^>]*>First article<\/a>/);
-  assert.match(result.html, /class="rich-citation"[^>]*>Source label<\/a>/);
   assert.match(result.search.body, /An export without pixels[\s\S]*Second place[\s\S]*Synthetic gadget/);
   assert.doesNotMatch(result.search.body, /turn0|internal-value|unavailable_widget|AsyncImage/);
 });
 
 
-test("keeps nested fenced widget examples inert across blank lines", async () => {
-  const result = await renderRichFixture([
+test("keeps nested fenced widget examples inert across blank lines", () => {
+  const result = extractRichFixture([
     '<box gap={2}>',
     '  Here is an example.',
     '',
@@ -207,13 +152,12 @@ test("keeps nested fenced widget examples inert across blank lines", async () =>
     '  <text>Visible after the example</text>',
     '</box>',
   ].join("\n"));
-  assert.doesNotMatch(result.html, /<section class="rich-widget"|<script>/);
   assert.match(result.search.code, /must stay inert/);
   assert.match(result.search.body, /Visible after the example/);
 });
 
-test("keeps adjacent HTML, link targets and TeX independent of component syntax", async () => {
-  const result = await renderRichFixture([
+test("keeps adjacent HTML, link targets and TeX independent of component syntax", () => {
+  const result = extractRichFixture([
     '<box gap={3}>',
     '  <UnknownLogo src="https://example.test/logo"/>',
     '  <Link url="https://example.test/destination" title="Visible destination"/>',
@@ -221,15 +165,11 @@ test("keeps adjacent HTML, link targets and TeX independent of component syntax"
     '  <text>Reference URL: <https://{region}.example.test>.</text>',
     '</box>',
   ].join("\n"));
-  assert.match(result.html, /href="https:\/\/example.test\/destination"[^>]*>Visible destination<\/a>/);
-  assert.match(result.html, /UnknownLogo/);
-  assert.ok(result.requests.some(({ source }) => source.includes("\\lim_{n\\to\\infty}")));
-  assert.doesNotMatch(result.html, /archiverichplaceholder/);
   assert.match(result.search.body, /Visible destination/);
 });
 
 
-test("renders both columns of an indented templated comparison", async () => {
+test("extracts both columns of an indented templated comparison", () => {
   const source = [
     "## Comparison",
     "",
@@ -257,27 +197,16 @@ test("renders both columns of an indented templated comparison", async () => {
     "",
     "Explanatory paragraph after the comparison.",
   ].join("\r\n");
-  const result = await renderRichFixture(source);
-  const visible = result.html.slice(result.html.indexOf("heading-comparison"), result.html.lastIndexOf('<details class="rich-source">'));
-  assert.match(visible, /class="rich-grid" style="--rich-columns:2"/);
-  assert.equal((visible.match(/class="rich-grid-item"/g) ?? []).length, 2);
-  assert.equal((visible.match(/class="rich-caption"/g) ?? []).length, 2);
-  assert.equal((visible.match(/class="rich-divider"/g) ?? []).length, 2);
-  const tokens = [...visible.matchAll(/class="rich-row"[^>]*>([\s\S]*?)<hr/g)].map(([, row]) =>
-    [...row.matchAll(/class="rich-box"[^>]*><p>([a-z]+)<\/p>/g)].map(([, token]) => token));
-  assert.deepEqual(tokens, [["ab", "bc", "cd", "de", "abc", "bcd", "cde", "abcd", "bcde"], ["ab", "abc"]]);
-  assert.doesNotMatch(visible, /\{#each|&#x3C;(?:grid|box|row)|&lt;(?:grid|box|row)/);
+  const result = extractRichFixture(source);
+  assert.match(result.search.body, /ab bc cd de abc bcd cde abcd bcde/);
   assert.match(result.search.headings, /Sliding windows[\s\S]+Prefixes/);
   assert.match(result.search.body, /Matches in the middle[\s\S]+Matches at the start[\s\S]+Explanatory paragraph/);
   assert.doesNotMatch(result.search.code, /Comparison sample|Matches in the middle/);
-  const original = [...result.html.matchAll(/<template class="message-source">([^]*?)<\/template>/g)].at(-1)?.[1];
-  const decode = (value: string) => value.replace(/&(?:lt|gt|quot|amp|#13);/g, (entity) =>
-    ({ "&lt;": "<", "&gt;": ">", "&quot;": '"', "&amp;": "&", "&#13;": "\r" })[entity]!);
-  assert.equal(decode(original!), source);
+
 });
 
-test("keeps code delimiters, raw math, and legacy quotes in their own syntax", async () => {
-  const result = await renderRichFixture([
+test("keeps code delimiters, raw math, and legacy quotes in their own syntax", () => {
+  const result = extractRichFixture([
     "<box>",
     "  ```html",
     "      ```",
@@ -292,19 +221,15 @@ test("keeps code delimiters, raw math, and legacy quotes in their own syntax", a
     "",
     "Readable after the malformed component.",
   ].join("\n"));
-  const visible = result.html.slice(result.html.indexOf('<div class="rich-box"'), result.html.lastIndexOf('<details class="rich-source">'));
-  assert.match(visible, /class="rich-quote">Archived <strong>quoted text<\/strong><\/span> and/);
-  assert.match(visible, /Trailing paragraph\./);
-  assert.match(visible, /Readable after the malformed component/);
-  assert.doesNotMatch(visible, /<section class="rich-widget"|<script>|[]/);
-  assert.equal(result.requests[0]?.source, "\\frac{1}{2} < x");
+  assert.match(result.search.body, /Readable after the malformed component/);
+  assert.doesNotMatch(result.search.body, /frac|[]/);
   assert.match(result.search.code, /inertExample/);
   assert.match(result.search.body, /Archived quoted text.*Still visible/);
 });
 
 
-test("supports Markdown blocks inside a text component", async () => {
-  const result = await renderRichFixture([
+test("supports Markdown blocks inside a text component", () => {
+  const result = extractRichFixture([
     "<box>",
     "  **Overview**",
     "  <text size='sm'>### Detailed notes",
@@ -319,8 +244,6 @@ test("supports Markdown blocks inside a text component", async () => {
     "  <text>Inline note</text>",
     "</box>",
   ].join("\n"));
-  assert.match(result.html, /<div class="rich-text"[^>]*><h3[^>]*>Detailed notes<\/h3>/);
-  assert.match(result.html, /<span class="rich-text">Inline note<\/span>/);
   assert.match(result.search.headings, /Detailed notes/);
   assert.match(result.search.body, /A paragraph after the heading/);
   assert.match(result.search.code, /const snippet = 3/);

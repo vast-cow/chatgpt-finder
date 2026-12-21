@@ -22,9 +22,8 @@ function splitParagraph(node: Extract<RootContent, { type: "paragraph" }>): Root
   return result;
 }
 
-export function materializeTree(nodes: RootContent[], widgetRoots: ReadonlyMap<ChatTag, unknown>, consumed: ReadonlySet<ChatExpression>) {
+export function materializeTree(nodes: RootContent[], dynamicBlocks: ReadonlySet<ChatTag>, consumed: ReadonlySet<ChatExpression>) {
   let remaining = 12_000;
-  const origins = new Map<ChatTag, ChatTag>();
   function visit(nodes: RootContent[], scope: Map<string, unknown>, phrasing = false): RootContent[] {
     const output: RootContent[] = [];
     const append = (nodes: RootContent[]) => {
@@ -67,10 +66,7 @@ export function materializeTree(nodes: RootContent[], widgetRoots: ReadonlyMap<C
           catch { return [key, undefined]; }
         }));
         const copy = { ...node, resolved, children: visit(node.children, new Map(scope)) };
-        if (widgetRoots.has(node)) {
-          copy.block = true;
-          origins.set(copy, node);
-        }
+        if (dynamicBlocks.has(node)) copy.block = true;
         output.push(copy);
       } else if ("children" in node) {
         const inline = ["paragraph", "heading", "emphasis", "strong", "delete", "link", "linkReference", "tableCell"].includes(node.type);
@@ -81,8 +77,7 @@ export function materializeTree(nodes: RootContent[], widgetRoots: ReadonlyMap<C
     }
     return output;
   }
-  const children = visit(nodes, new Map());
-  return { children, origins };
+  return visit(nodes, new Map());
 }
 
 export function visitChat(nodes: RootContent[], next: (node: ChatNode) => void) {
