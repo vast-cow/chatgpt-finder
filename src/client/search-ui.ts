@@ -3,7 +3,6 @@ import { createIntlTokenizer } from "../search/tokenize.ts";
 import { detailsShardSize, searchManifestVersion, searchPageSize } from "../search/types.ts";
 import type { ConversationDetails, SearchManifest } from "../search/types.ts";
 import { hasNewSearchPage } from "./search-revision.ts";
-import { decodeGzip } from "./gzip.ts";
 import type { Label } from "./labels.ts";
 import { appendHighlightedText, highlightTerms } from "./search-highlight.ts";
 import { searchOrderLabels, searchPage } from "./search-results.ts";
@@ -46,7 +45,7 @@ async function fetchJson(url: URL, cache?: RequestCache) {
   try {
     const response = await fetch(url, { cache, signal: abort.signal });
     if (!response.ok) throw new Error(`Search data request failed (${response.status})`);
-    return await decodeGzip(response).json();
+    return await response.json();
   } finally {
     clearTimeout(timeout);
   }

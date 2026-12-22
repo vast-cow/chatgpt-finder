@@ -8,7 +8,7 @@ import { search } from "../site.config.ts";
 import { pathSegment } from "../src/archive/types.ts";
 import { collectShardPostings, intersectPostings, restoreIndex } from "../src/search/engine.ts";
 import type { ConversationDetails, SearchManifest } from "../src/search/types.ts";
-import { chatRecord, createBuildFixture, readGzip } from "./build-fixture.ts";
+import { chatRecord, createBuildFixture } from "./build-fixture.ts";
 
 const browserConfig = { ...search, browsers: { chrome: false, chromium: true, firefox: false, webkitgtk: false } };
 const url = (id: string) => "https://chatgpt.com/c/" + encodeURIComponent(id);
@@ -39,14 +39,14 @@ async function emptyFixture(t: TestContext) {
 
 async function builtSearch(output: string) {
   const directory = join(output, "search");
-  const manifest: SearchManifest = JSON.parse(await readGzip(join(directory, "manifest.json.gz")));
+  const manifest: SearchManifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8"));
   const details: ConversationDetails[] = (await Promise.all(manifest.details.map(async (file) =>
-    JSON.parse(await readGzip(join(directory, file)))))).flat();
+    JSON.parse(await readFile(join(directory, file), "utf8"))))).flat();
   return {
     details,
     async searchFor(term: string) {
       const postings = await collectShardPostings(manifest, async (kind, { file }) =>
-        restoreIndex<number>(kind, await readGzip(join(directory, file))), [term], ["title", "text"]);
+        restoreIndex<number>(kind, await readFile(join(directory, file), "utf8")), [term], ["title", "text"]);
       return intersectPostings(postings).map(({ id }) => details[id].url).sort();
     },
   };
@@ -82,7 +82,7 @@ test("discovery accepts manifest-owned directories and protects output from miss
   assert.deepEqual((await builtSearch(output)).details.map(({ url }) => url), [url("conventional")]);
   const index = join(output, "index.html");
   assert.match(await readFile(index, "utf8"), /"\/private\/exports\/assets\/site\.js"/);
-  const searchPath = join(output, "search/manifest.json.gz");
+  const searchPath = join(output, "search/manifest.json");
   const before = await Promise.all([readFile(index), readFile(searchPath)]);
   await writeExport(child, [[record]]);
   failsWith(/Cannot mix a direct archive export with child input directory "child"/);

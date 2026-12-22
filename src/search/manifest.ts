@@ -3,7 +3,7 @@ import type { SearchManifest } from "./types.ts";
 
 export function validateSearchManifest(manifest: SearchManifest) {
   const hashedFile = (stem: string, file: unknown) =>
-    typeof file === "string" && new RegExp(`^${stem}-[a-f0-9]{16}\\.json\\.gz$`).test(file);
+    typeof file === "string" && new RegExp(`^${stem}-[a-f0-9]{16}\\.json$`).test(file);
   if (manifest?.version !== searchManifestVersion || typeof manifest.generation !== "string" || !/^[a-f0-9]{16}$/.test(manifest.generation) ||
       !hashedFile("recent", manifest.recent) ||
       !Array.isArray(manifest.details) || !manifest.details.every((file) => hashedFile("details", file)) ||

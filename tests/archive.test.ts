@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { gunzipSync, gzipSync } from "node:zlib";
 import { search, siteBase } from "../site.config.ts";
 import { combineSegmentations, createUnsplitIndex, splitIndex } from "../src/search/build.ts";
 import { collectPostings, collectShardPostings, intersectPostings, restoreIndex } from "../src/search/engine.ts";
@@ -12,7 +11,7 @@ import { searchKinds, searchManifestVersion, searchPageSize } from "../src/searc
 import type { ConversationDetails, SearchManifest, SegmentedDocument } from "../src/search/types.ts";
 import { rankSearchResults } from "../src/client/search-results.ts";
 import { checkBrowserSearch } from "./browser-search.ts";
-import { createBuildFixture, readGzip } from "./build-fixture.ts";
+import { createBuildFixture } from "./build-fixture.ts";
 import { extractConversation } from "../src/build/extract.ts";
 import { restoreChatGPT } from "../src/archive/chatgpt.ts";
 
@@ -29,8 +28,7 @@ test("both index layouts retain the union of four batches and maximum counts per
   ]);
   for (const kind of ["title", "text"] as const) {
     const unsplit = createUnsplitIndex(documents, kind).toJSON();
-    const split = splitIndex(documents, kind, 200).map(({ compressed }) =>
-      restoreIndex<string>(kind, gunzipSync(compressed.gzip).toString("utf8")).toJSON());
+    const split = splitIndex(documents, kind, 200).map(({ json }) => restoreIndex<string>(kind, json).toJSON());
     for (const indexes of [[unsplit], split]) {
       const postings = new Map(indexes.flatMap(({ index }) => index));
       if (kind === "title") {
@@ -58,8 +56,10 @@ test("split search preserves ranking, cross-index AND, and code opt-in", async (
   const shards = {
     title: title.map(({ shard }) => shard), text: text.map(({ shard }) => shard), code: code.map(({ shard }) => shard),
   };
-  const index = new Map([...title, ...text, ...code].map(({ shard, compressed }) =>
-    [shard.file, gunzipSync(compressed.gzip).toString("utf8")]));
+  const index = new Map([...title, ...text, ...code].map(({ shard, json }) => {
+    assert.equal(shard.size, Buffer.byteLength(json));
+    return [shard.file, json];
+  }));
   const loaded: string[] = [];
   const withShards = async (terms: string[], includeCode: boolean) =>
     intersectPostings(await collectShardPostings(shards, async (kind, shard) => {
@@ -103,22 +103,23 @@ test("the fixture conversations build search only and preserve equivalent browse
   const result = build();
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(result.stderr, "");
-  assert.match(result.stdout, /Output JSON: [\d.]+ MiB before compression · [\d.]+ MiB gzip · [\d.]+% reduction\./);
   assert.deepEqual((await readdir(output)).sort(), ["_headers", "assets", "index.html", "search"]);
   assert.deepEqual(await Promise.all(filenames.map(hash)), before);
-  const manifest: SearchManifest = JSON.parse(await readGzip(join(output, "search/manifest.json.gz")));
+  const manifest: SearchManifest = JSON.parse(await readFile(join(output, "search/manifest.json"), "utf8"));
   assert.equal(manifest.version, searchManifestVersion);
   const searchFiles = [manifest.recent, ...manifest.details, ...searchKinds.flatMap((kind) => manifest[kind].map(({ file }) => file))];
-  assert.deepEqual((await readdir(join(output, "search"))).sort(), ["manifest.json.gz", ...new Set(searchFiles)].sort());
-  for (const file of [manifest.recent, ...manifest.details]) {
-    const json = await readGzip(join(output, "search", file));
-    const hash = createHash("sha256").update(json).digest("hex").slice(0, 16);
-    assert.match(file, new RegExp(`^(recent|details)-${hash}\\.json\\.gz$`));
+  assert.deepEqual((await readdir(join(output, "search"))).sort(), ["manifest.json", ...new Set(searchFiles)].sort());
+  let jsonBytes = (await readFile(join(output, "search", "manifest.json"))).length;
+  for (const file of new Set([manifest.recent, ...manifest.details])) {
+    const bytes = await readFile(join(output, "search", file));
+    const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
+    assert.match(file, new RegExp(`^(recent|details)-${hash}\\.json$`));
+    jsonBytes += bytes.length;
   }
-  const recent: ConversationDetails[] = JSON.parse(await readGzip(join(output, "search", manifest.recent)));
+  const recent: ConversationDetails[] = JSON.parse(await readFile(join(output, "search", manifest.recent), "utf8"));
   assert.deepEqual(recent.map(({ url }) => url), urls.slice(0, 20));
   const details: ConversationDetails[] = (await Promise.all(manifest.details.map(async (file) =>
-    JSON.parse(await readGzip(join(output, "search", file)))))).flat();
+    JSON.parse(await readFile(join(output, "search", file), "utf8"))))).flat();
   assert.deepEqual(details.map(({ url }) => url), urls.toReversed());
   assert.ok(details.every((document) => Object.keys(document).join() === "title,description,url"));
   const icu = await readdir(join(output, "assets/icu"));
@@ -127,17 +128,16 @@ test("the fixture conversations build search only and preserve equivalent browse
   for (const kind of searchKinds) {
     for (const [i, shard] of manifest[kind].entries()) {
       assert.equal(shard.end, manifest[kind][i + 1]?.start ?? null);
-      assert.match(shard.file, new RegExp(`^${kind}-[a-f0-9]{16}\\.json\\.gz$`));
-      const gzip = await readFile(join(output, "search", shard.file));
-      const json = gunzipSync(gzip).toString("utf8");
-      assert.equal(shard.size, gzip.length);
-      assert.deepEqual(gzip, gzipSync(json, { level: 9 }));
-      const hash = createHash("sha256").update(json).digest("hex").slice(0, 16);
-      assert.equal(shard.file, `${kind}-${hash}.json.gz`);
-      assert.ok(shard.size <= 64 * 1024);
-      shards.set(shard.file, restoreIndex(kind, json));
+      const bytes = await readFile(join(output, "search", shard.file));
+      assert.equal(shard.size, bytes.length);
+      const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
+      assert.equal(shard.file, `${kind}-${hash}.json`);
+      assert.ok(shard.size <= 256 * 1024);
+      jsonBytes += bytes.length;
+      shards.set(shard.file, restoreIndex(kind, bytes.toString("utf8")));
     }
   }
+  assert.ok(result.stdout.includes(`Output JSON: ${(jsonBytes / (1024 * 1024)).toFixed(1)} MiB uncompressed.`));
   const mixed = "ＤＮＳ Ｌｉｎｕｘ C++ .gitignore /etc/hosts --import example.com 1,234.5 日本語 ÉCOLE Σ ++ もも";
   const sample = { id: "segmentation-example", title: mixed, description: "", headings: "", body: "", code: "" };
   const batches = await collectSegmentations([...searchDocs, sample], { ...search, cache: false }, {

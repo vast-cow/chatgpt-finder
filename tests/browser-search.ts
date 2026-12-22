@@ -3,13 +3,11 @@ import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, join } from "node:path";
-import { gzipSync } from "node:zlib";
 import { findBrowsers, withBrowser } from "../src/search/browsers.ts";
 import type { SearchConfig } from "../src/search/browsers.ts";
 import { writeSearchData } from "../src/search/build.ts";
 import type { SearchOrder } from "../src/client/search-results.ts";
 import type { DisplayDocument, SearchManifest, SegmentedDocument, TokenCount } from "../src/search/types.ts";
-import { readGzip } from "./build-fixture.ts";
 
 interface SearchObservation {
   query: string;
@@ -101,7 +99,7 @@ async function observeSearch(mixed: string): Promise<BrowserObservation> {
   const live = await open("live");
   verify(live.links().length === 20 && live.status.getAttribute("aria-live") === "polite", "Recent conversations or live status missing.");
   const initial = Object.keys(await audit("live")).filter((file) => file.startsWith("search/")).sort();
-  verify(initial.length === 2 && initial[0] === "search/manifest.json.gz" && /^search\/recent-/.test(initial[1]),
+  verify(initial.length === 2 && initial[0] === "search/manifest.json" && /^search\/recent-/.test(initial[1]),
     `Unexpected initial files: ${initial}`);
   const liveWindow = live.frame.contentWindow!;
   verify(liveWindow.location.hash.includes("old-link") && !live.get("dialog, aside, .conversation"),
@@ -300,7 +298,7 @@ async function observeSearch(mixed: string): Promise<BrowserObservation> {
     scaleWindow.scrollY === savedScroll, "Opening a conversation changed the Finder state.");
   const after = await audit("scale");
   for (const [file, { requests }] of Object.entries(after)) {
-    if (/\/((title|text|code)-|manifest\.json\.gz)/.test(file)) {
+    if (/\/((title|text|code)-|manifest\.json)/.test(file)) {
       verify(requests === before[file]?.requests, `Page change reloaded ${file}`);
     }
   }
@@ -385,15 +383,15 @@ function setUp(mode: string) {
 }
 
 const mediaTypes: Record<string, string> = {
-  ".css": "text/css", ".html": "text/html", ".js": "text/javascript", ".gz": "application/gzip", ".wasm": "application/wasm",
+  ".css": "text/css", ".html": "text/html", ".js": "text/javascript", ".json": "application/json", ".wasm": "application/wasm",
 };
 
 export async function checkBrowserSearch(config: SearchConfig, base: URL, output: string, work: string, mixed: string) {
   const html = (await readFile(join(output, "index.html"), "utf8"))
     .replaceAll(`"${base.pathname}assets/`, '"./assets/')
-    .replace(`"${base.pathname}search/manifest.json.gz"`, '"./search/manifest.json.gz"');
+    .replace(`"${base.pathname}search/manifest.json"`, '"./search/manifest.json"');
   const browsers = await findBrowsers(config);
-  const published: SearchManifest = JSON.parse(await readGzip(join(output, "search/manifest.json.gz")));
+  const published: SearchManifest = JSON.parse(await readFile(join(output, "search/manifest.json"), "utf8"));
   const updatedSearch = join(work, "updated-search");
   const empty = { title: [], description: [], headings: [], body: [], code: [] };
   const updated = await writeSearchData(updatedSearch, [
@@ -430,7 +428,7 @@ export async function checkBrowserSearch(config: SearchConfig, base: URL, output
     if (!cache.has(path)) cache.set(path, readFile(path));
     return cache.get(path)!;
   }
-  await Promise.all(["manifest.json.gz", scale.recent, ...scale.title, ...scale.text, ...scale.details]
+  await Promise.all(["manifest.json", scale.recent, ...scale.title, ...scale.text, ...scale.details]
     .map((file) => loadFile(join(scaleSearch, typeof file === "string" ? file : file.file))));
 
   return Promise.all(browsers.map(async (browser) => {
@@ -480,9 +478,9 @@ export async function checkBrowserSearch(config: SearchConfig, base: URL, output
         const audit = requests[mode] ??= {};
         const entry = audit[`${directory}/${file}`] ??= { requests: 0, bytes: 0 };
         const count = ++entry.requests;
-        const nextGeneration = mode === "updates" && (audit["search/manifest.json.gz"]?.requests ?? 0) >= 3;
+        const nextGeneration = mode === "updates" && (audit["search/manifest.json"]?.requests ?? 0) >= 3;
         if (
-          (file === "manifest.json.gz" && ((mode === "manifest" && count === 1) || (mode === "updates" && count === 2))) ||
+          (file === "manifest.json" && ((mode === "manifest" && count === 1) || (mode === "updates" && count === 2))) ||
           (mode === "updates" && file === updated.recent && count === 1) ||
           (mode === "icu-retry" && file === "icu/icu_capi.wasm" && count === 1)
         ) {
@@ -490,7 +488,7 @@ export async function checkBrowserSearch(config: SearchConfig, base: URL, output
           return;
         }
         if (mode === "updates" && file === updated.recent && count === 2) {
-          response.writeHead(200, { "Content-Type": "application/gzip", "Cache-Control": "no-store" }).end(gzipSync("[{}]"));
+          response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" }).end("[{}]");
           return;
         }
         if (["updates", "incompatible"].includes(mode) && file.startsWith("text-") && !failed.has(mode)) {
@@ -498,9 +496,9 @@ export async function checkBrowserSearch(config: SearchConfig, base: URL, output
           response.writeHead(503, { "Cache-Control": "no-store" }).end();
           return;
         }
-        if (mode === "incompatible" && file === "manifest.json.gz" && count > 1) {
-          response.writeHead(200, { "Content-Type": "application/gzip", "Cache-Control": "no-store" })
-            .end(gzipSync(JSON.stringify({ ...published, version: 2 })));
+        if (mode === "incompatible" && file === "manifest.json" && count > 1) {
+          response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" })
+            .end(JSON.stringify({ ...published, version: 4 }));
           return;
         }
         if ((mode === "live" || mode === "stale") && file.startsWith("text-") && !failed.has(mode)) {
@@ -511,7 +509,7 @@ export async function checkBrowserSearch(config: SearchConfig, base: URL, output
         const source = directory !== "search" ? join(output, directory)
           : mode === "scale" ? scaleSearch : nextGeneration ? updatedSearch : join(output, "search");
         let contents = await loadFile(join(source, file));
-        let cacheControl = file === "manifest.json.gz" ? "public, max-age=3600" : "no-store";
+        let cacheControl = file === "manifest.json" ? "public, max-age=3600" : "no-store";
         if (mode === "corrupt-index" && file.startsWith("text-") && !failed.has(mode)) {
           failed.add(mode);
           contents = contents.subarray(0, -8);
@@ -535,7 +533,7 @@ export async function checkBrowserSearch(config: SearchConfig, base: URL, output
       const { port } = server.address() as { port: number };
       const observation = await withBrowser(browser, join(work, `ui-${browser.name}`), config.timeout,
         new AbortController().signal, ({ visit }) => visit(`http://127.0.0.1:${port}/`, result, 90_000));
-      assert.equal(requests.updates["search/manifest.json.gz"].requests, 5);
+      assert.equal(requests.updates["search/manifest.json"].requests, 5);
       assert.equal(requests.updates[`search/${published.recent}`].requests, 1);
       assert.equal(requests.updates[`search/${updated.recent}`].requests, 3);
       return { name: browser.name, ...observation };

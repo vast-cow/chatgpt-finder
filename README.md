@@ -30,19 +30,19 @@ The build reads ChatGPT conversations from files listed under the manifest's `co
 
 The full-text index covers the conversation path selected at export time. Finder shows the 20 most recent conversations for an empty query and up to 20 matches per results page. A result shows its title and up to 160 characters from its first question, with matching text highlighted. Multiple terms must all match, and only the last term can match a prefix. The default sort is **Full-text first**. **Title first** and **Relevance** are also available, and the browser saves the selected sort.
 
-The build extracts searchable text from Markdown and [rich ChatGPT content](docs/rich-content.md). It publishes `dist/index.html`, `dist/assets/` for JavaScript, CSS, and ICU4X, `dist/search/` for MiniSearch indexes and result metadata, and `dist/_headers` for delivery.
+The build extracts searchable text from Markdown and [rich ChatGPT content](docs/rich-content.md). It publishes `dist/index.html`, `dist/assets/` for JavaScript, CSS, and ICU4X, `dist/search/` for MiniSearch indexes and result metadata, and `dist/_headers` for delivery. Index shards use a 256 KiB threshold measured in UTF-8 bytes. A shard can exceed the threshold when one term needs more space. The build reports the uncompressed JSON size and the total size of `dist/` in MiB.
 
 ## Browser caching
 
 `npm run build` writes `dist/_headers` for [Cloudflare Pages static assets](https://developers.cloudflare.com/pages/configuration/headers/), with URL rules scoped to `site.basePath`. `npm run preview` applies the same cache policy and responds with `304 Not Modified` when the browser revalidates an unchanged file using its `ETag`.
 
-Search files use gzip level 9. Finder decompresses them with the browser's `DecompressionStream` API. Serve `.json.gz` files as `application/gzip` without a `Content-Encoding` header and exclude them from dynamic compression. Preview and the generated Cloudflare Pages headers use `Cache-Control: no-transform` for these files. Deploy the entire rebuilt `dist/` together so the site and the search index use the same format.
+Search files are UTF-8 JSON served as `application/json`. Preview negotiates gzip during HTTP transfer, and Cloudflare Pages applies its [automatic compression](https://developers.cloudflare.com/pages/configuration/serving-pages/) when supported. Deploy the entire rebuilt `dist/` together so the site and the search index use the same format.
 
 | Files | Browser cache policy |
 | --- | --- |
 | Content-hashed search files and JavaScript chunks | Reuse for one year |
 | ICU4X files | Reuse for one day |
-| `index.html`, CSS, `site.js`, `search-worker.js`, and `search/manifest.json.gz` | Revalidate before each reuse |
+| `index.html`, CSS, `site.js`, `search-worker.js`, and `search/manifest.json` | Revalidate before each reuse |
 
 Personal data can remain in the browser's private cache, including files that require revalidation. Clearing the browser cache removes those browser-cached copies.
 

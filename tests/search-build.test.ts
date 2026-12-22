@@ -16,7 +16,7 @@ import { validateSearchManifest } from "../src/search/manifest.ts";
 import { collectSegmentations } from "../src/search/segmentation.ts";
 import { searchManifestVersion } from "../src/search/types.ts";
 import type { DisplayDocument, SearchDocument, SegmentedDocument } from "../src/search/types.ts";
-import { createBuildFixture, readGzip } from "./build-fixture.ts";
+import { createBuildFixture } from "./build-fixture.ts";
 
 const disabled = { chrome: false, chromium: false, firefox: false, webkitgtk: false };
 const config: SearchConfig = { browsers: disabled, timeout: 30_000, concurrency: 2, cache: true };
@@ -61,14 +61,19 @@ async function interruptionFixture(t: TestContext) {
   await fixture.writeChat("first", "Published text");
   const result = fixture.build();
   assert.equal(result.status, 0, result.stderr);
+  const searchOutput = join(fixture.output, "search");
+  const searchFiles = (await readdir(searchOutput)).sort();
   const preserved = [
-    join(fixture.output, "search/manifest.json.gz"),
+    ...searchFiles.map((file) => join(searchOutput, file)),
+    join(fixture.output, "index.html"),
+    join(fixture.output, "_headers"),
     join(fixture.cache, "search/chrome", cacheName("chatgpt/first")),
     join(fixture.cache, "search/icu4x", cacheName("chatgpt/first")),
   ];
   const snapshot = () => Promise.all(preserved.map((path) => readFile(path)));
   const before = await snapshot();
   const assertPreserved = async () => {
+    assert.deepEqual((await readdir(searchOutput)).sort(), searchFiles);
     assert.deepEqual(await snapshot(), before);
     assert.deepEqual((await readdir(fixture.cache)).sort(), ["search"]);
   };
@@ -204,8 +209,8 @@ test("search generations are deterministic and track metadata and index changes"
   assert.equal(generation, createHash("sha256").update(JSON.stringify(legacy)).digest("hex").slice(0, 16));
   assert.deepEqual(await writeSearchData(output, documents, conversations), first);
   assert.doesNotThrow(() => validateSearchManifest(first));
-  assert.throws(() => validateSearchManifest({ ...first, version: 2 }), /invalid search manifest/i);
-  assert.throws(() => validateSearchManifest({ ...first, recent: first.recent.replace(/\.gz$/, "") }), /invalid search manifest/i);
+  assert.throws(() => validateSearchManifest({ ...first, version: 4 }), /invalid search manifest/i);
+  assert.throws(() => validateSearchManifest({ ...first, recent: first.recent + ".gz" }), /invalid search manifest/i);
   assert.throws(() => validateSearchManifest({ ...first, generation: "" }), /invalid search manifest/i);
   assert.throws(() => validateSearchManifest({ ...first, code: first.code.map((shard) => ({ ...shard, end: "z" })) }));
   assert.ok(!(await readdir(output)).some((file) => file.startsWith("documents-")));
@@ -222,19 +227,20 @@ test("search generations are deterministic and track metadata and index changes"
   assert.notEqual(changedMetadata.generation, changedIndex.generation);
   assert.deepEqual(changedIndex.details, changedMetadata.details);
   assert.equal(changedIndex.recent, changedMetadata.recent);
-  assert.deepEqual(JSON.parse(await readGzip(join(output, "manifest.json.gz"))), changedIndex);
+  assert.deepEqual(JSON.parse(await readFile(join(output, "manifest.json"), "utf8")), changedIndex);
 });
 
-test("a gzip failure preserves the published archive", async (t) => {
+test("a JSON write failure preserves the published archive", async (t) => {
   const fixture = await interruptionFixture(t);
-  const helper = join(fixture.directory, "src/build/json.ts");
+  const helper = join(fixture.directory, "src/search/build.ts");
   const source = await readFile(helper, "utf8");
-  assert.ok(source.includes("level: 9"));
-  await writeFile(helper, source.replace("level: 9", 'level: json.includes("chatgpt.com/c/second") ? 10 : 9'));
+  const manifestPath = "join(directory, searchManifestFile)";
+  assert.ok(source.includes(manifestPath));
+  await writeFile(helper, source.replace(manifestPath, 'join(directory, searchManifestFile, "blocked")'));
   await fixture.writeChat("second", "Unpublished text");
   const failed = fixture.build();
   assert.equal(failed.status, 1, failed.stdout + failed.stderr);
-  assert.match(failed.stderr, /options\.level.*Received 10/);
+  assert.match(failed.stderr, /ENOENT.*manifest\.json[/\\]blocked/);
   await fixture.assertPreserved();
   await writeFile(helper, source);
   const rebuilt = fixture.build();
@@ -251,7 +257,7 @@ test("details use fixed-size batches in ascending ID order and preserve same-dat
     id, title: [["title", 1]], description: [], headings: [], body: [], code: [],
   }));
   const first = await writeSearchData(output, documents, conversations);
-  const read = async (file: string) => JSON.parse(await readGzip(join(output, file)));
+  const read = async (file: string) => JSON.parse(await readFile(join(output, file), "utf8"));
   const details = await Promise.all(first.details.map(read));
   assert.deepEqual(details.map((shard) => shard.length), [64, 1]);
   assert.deepEqual(details.flat().map(({ url }) => url), conversations.toReversed().map(({ url }) => url));
@@ -406,7 +412,7 @@ test("cache cleanup removes obsolete hashes from known browser directories only 
   let result = fixture.build();
   assert.equal(result.status, 0, result.stderr);
 
-  const published = await readGzip(join(output, "search/manifest.json.gz"));
+  const published = await readFile(join(output, "search/manifest.json"), "utf8");
   for (const name of ["chromium", "firefox", "webkitgtk", "unknown"]) {
     const browserCache = join(searchCache, name);
     await mkdir(browserCache);
@@ -431,7 +437,7 @@ test("cache cleanup removes obsolete hashes from known browser directories only 
   result = fixture.build();
   assert.equal(result.status, 1, result.error?.message ?? result.stdout + result.stderr);
   assert.match(result.stderr, /exit code 42/);
-  assert.equal(await readGzip(join(output, "search/manifest.json.gz")), published);
+  assert.equal(await readFile(join(output, "search/manifest.json"), "utf8"), published);
   for (const name of ["chrome", "chromium", "firefox", "webkitgtk", "icu4x"]) {
     for (const id of ["delete", "old-name"]) assert.ok(await readFile(join(searchCache, name, cacheName("chatgpt/" + id)), "utf8"));
   }

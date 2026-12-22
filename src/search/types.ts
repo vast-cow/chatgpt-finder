@@ -28,8 +28,8 @@ export interface DisplayDocument extends ConversationDetails {
   published: string;
 }
 
-export const searchManifestVersion = 4;
-export const searchManifestFile = "manifest.json.gz";
+export const searchManifestVersion = 5;
+export const searchManifestFile = "manifest.json";
 export const searchPageSize = 20;
 export const detailsShardSize = 64;
 export const searchKinds = ["title", "text", "code"] as const;

@@ -2,9 +2,8 @@ import { createReadStream } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { compressJson } from "../build/json.ts";
 import { combineSegmentations, hashedName, targetSize } from "./build.ts";
-import type { CompressedSearchShard } from "./build.ts";
+import type { SerializedSearchShard } from "./build.ts";
 import { createIndex, fieldsFor } from "./engine.ts";
 import type { IndexedDocument } from "./engine.ts";
 import { searchKinds } from "./types.ts";
@@ -138,7 +137,7 @@ async function consolidate(directory: string, paths: string[], kind: SearchKind,
 
 export async function* streamShards(directory: string, paths: string[], kind: SearchKind, signal: AbortSignal) {
   const fields = fieldsFor(kind);
-  function* serialize(rows: Term[], end: string | null): Generator<CompressedSearchShard> {
+  function* serialize(rows: Term[], end: string | null): Generator<SerializedSearchShard> {
     const documents = new Map<number, IndexedDocument<number>>();
     for (const [term, postings] of rows) {
       for (const [ordinal, field, count] of postings) {
@@ -152,14 +151,13 @@ export async function* streamShards(directory: string, paths: string[], kind: Se
       }
     }
     const json = JSON.stringify(createIndex(kind, documents.values()));
-    const compressed = compressJson(json);
-    const size = compressed.gzip.length;
+    const size = Buffer.byteLength(json);
     if (size > targetSize && rows.length > 1) {
       const middle = rows.length >> 1;
       yield* serialize(rows.slice(0, middle), rows[middle][0]);
       yield* serialize(rows.slice(middle), end);
     } else {
-      yield { shard: { start: rows[0][0], end, file: hashedName(kind, json), size }, compressed };
+      yield { shard: { start: rows[0][0], end, file: hashedName(kind, json), size }, json };
     }
   }
 
@@ -167,13 +165,13 @@ export async function* streamShards(directory: string, paths: string[], kind: Se
   let rows: Term[] = [];
   let estimatedSize = 0;
   for await (const row of mergeRuns(runs, signal)) {
-    if (rows.length && estimatedSize >= 125_000) {
+    if (rows.length && estimatedSize >= targetSize) {
       yield* serialize(rows, row[0]);
       rows = [];
       estimatedSize = 0;
     }
     rows.push(row);
-    estimatedSize += row[0].length + 10 * row[1].length;
+    estimatedSize += Buffer.byteLength(row[0]) + 10 * row[1].length;
   }
   if (rows.length) yield* serialize(rows, null);
 }

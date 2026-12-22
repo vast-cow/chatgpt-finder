@@ -16,7 +16,6 @@ import type { DisplayDocument, SearchDocument } from "../search/types.ts";
 import { finderPage } from "../templates/pages.ts";
 import { headersFile, pagesHeaders } from "./cache-policy.ts";
 import { extractConversation, searchId } from "./extract.ts";
-import { createJsonWriter } from "./json.ts";
 import { cache, output, root, runBuildOperation } from "./operation.ts";
 
 const searchCache = join(cache, "search");
@@ -96,7 +95,6 @@ await runBuildOperation("Build", async (signal) => {
   try {
     const staging = join(work, "site");
     await mkdir(staging);
-    const { write: writeJson, sizes: jsonSizes } = createJsonWriter(signal);
     const ordered: DisplayDocument[] = [];
     const occurrences = new Map<string, number>();
     const searchInputs: string[] = [];
@@ -160,12 +158,14 @@ await runBuildOperation("Build", async (signal) => {
     console.log(`Merging search tokens · ${seconds()} s`);
     const ids = ordered.map(({ id }) => id);
     const runs = await buildRuns(work, segmentFiles, new Map(ids.map((id, index) => [id, ids.length - 1 - index])), signal);
-    const manifest = await writeSearchManifest(join(staging, "search"), ordered,
-      (kind) => streamShards(work, runs[kind], kind, signal), writeJson, signal);
+    const searchDirectory = join(staging, "search");
+    const manifest = await writeSearchManifest(searchDirectory, ordered,
+      (kind) => streamShards(work, runs[kind], kind, signal), signal);
     await writeAssets(staging, manifest.generation, signal);
     signal.throwIfAborted();
     await writeFile(join(staging, "index.html"), finderPage(base, site.title, manifest.generation));
     await writeFile(join(staging, headersFile), pagesHeaders(base.pathname));
+    const jsonBytes = await outputBytes(searchDirectory, signal);
     const bytes = await outputBytes(staging, signal);
     signal.throwIfAborted();
     // Finish publishing or rolling back once the first rename starts.
@@ -176,8 +176,7 @@ await runBuildOperation("Build", async (signal) => {
     signal.throwIfAborted();
     const peak = mib(process.resourceUsage().maxRSS * 1024);
     console.log(`Built ${ordered.length.toLocaleString("en")} ChatGPT conversations in ${seconds()} s.`);
-    const reduction = (100 * (1 - jsonSizes.gzip / jsonSizes.json)).toFixed(1);
-    console.log(`Output JSON: ${mib(jsonSizes.json)} before compression · ${mib(jsonSizes.gzip)} gzip · ${reduction}% reduction.`);
+    console.log(`Output JSON: ${mib(jsonBytes)} uncompressed.`);
     console.log(`Output: ${mib(bytes)} · peak Node RSS: ${peak} · search shards: ${searchKinds.map((kind) => `${manifest[kind].length} ${kind}`).join(", ")}.`);
   } finally {
     const previous = join(work, "previous");

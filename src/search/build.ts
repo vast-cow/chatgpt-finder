@@ -1,17 +1,15 @@
 import { createHash } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { compressJson, createJsonWriter } from "../build/json.ts";
-import type { CompressedJson, WriteJson } from "../build/json.ts";
 import { createIndex, fieldsFor } from "./engine.ts";
 import type { IndexedDocument } from "./engine.ts";
 import { detailsShardSize, searchFields, searchKinds, searchManifestFile, searchManifestVersion, searchPageSize } from "./types.ts";
 import type { SearchId, DisplayDocument, SearchKind, SearchManifest, SearchShard, SegmentedDocument } from "./types.ts";
 
-export const targetSize = 64 * 1024;
+export const targetSize = 256 * 1024;
 type Field = ReturnType<typeof fieldsFor>[number];
 type Posting<Id> = { id: Id; field: Field; count: number };
-export type CompressedSearchShard = { shard: SearchShard; compressed: CompressedJson };
+export type SerializedSearchShard = { shard: SearchShard; json: string };
 
 export function combineSegmentations(batches: readonly SegmentedDocument[][]): SegmentedDocument[] {
   return (batches[0] ?? []).map(({ id }, index) => {
@@ -77,11 +75,10 @@ export function splitIndex<Id extends SearchId>(documents: readonly SegmentedDoc
 
   function measure(start: number, end: number) {
     const json = serializeSlice(kind, terms.slice(start, end), vocabulary);
-    const compressed = compressJson(json);
-    return { end, json, compressed, size: compressed.gzip.length };
+    return { end, json, size: Buffer.byteLength(json) };
   }
 
-  const chunks: CompressedSearchShard[] = [];
+  const chunks: SerializedSearchShard[] = [];
   let suggestedCount = 1024;
   for (let start = 0; start < terms.length;) {
     let best = measure(start, Math.min(start + suggestedCount, terms.length));
@@ -104,10 +101,10 @@ export function splitIndex<Id extends SearchId>(documents: readonly SegmentedDoc
       if (candidate.size <= target) best = candidate;
       else upper = candidate.end - 1;
     }
-    const { end, json, compressed, size } = best;
+    const { end, json, size } = best;
     chunks.push({
       shard: { start: terms[start], end: terms[end] ?? null, file: hashedName(kind, json), size },
-      compressed,
+      json,
     });
     suggestedCount = end - start;
     start = end;
@@ -120,12 +117,12 @@ function contentHash(json: string): string {
 }
 
 export function hashedName(stem: string, json: string): string {
-  return `${stem}-${contentHash(json)}.json.gz`;
+  return `${stem}-${contentHash(json)}.json`;
 }
 
 export async function writeSearchManifest(
   directory: string, display: readonly DisplayDocument[],
-  shards: (kind: SearchKind) => AsyncIterable<CompressedSearchShard>, writeJson: WriteJson,
+  shards: (kind: SearchKind) => AsyncIterable<SerializedSearchShard>,
   signal?: AbortSignal,
 ) {
   signal?.throwIfAborted();
@@ -134,7 +131,7 @@ export async function writeSearchManifest(
     signal?.throwIfAborted();
     const json = JSON.stringify(entries.map(({ title, description, url }) => ({ title, description, url })));
     const file = hashedName(stem, json);
-    await writeJson(join(directory, file), json);
+    await writeFile(join(directory, file), json, "utf8");
     return file;
   }
   const files = {
@@ -151,15 +148,15 @@ export async function writeSearchManifest(
     files.details.push(await writeDetails("details", entries));
   }
   for (const kind of searchKinds) {
-    for await (const { shard, compressed } of shards(kind)) {
+    for await (const { shard, json } of shards(kind)) {
       signal?.throwIfAborted();
       files[kind].push(shard);
-      await writeJson(join(directory, shard.file), compressed);
+      await writeFile(join(directory, shard.file), json, "utf8");
     }
   }
   const manifest: SearchManifest = { ...files, generation: contentHash(JSON.stringify(files)) };
   signal?.throwIfAborted();
-  await writeJson(join(directory, searchManifestFile), JSON.stringify(manifest));
+  await writeFile(join(directory, searchManifestFile), JSON.stringify(manifest), "utf8");
   return manifest;
 }
 
@@ -174,6 +171,5 @@ export function writeSearchData(directory: string, documents: SegmentedDocument[
     if (id === undefined) throw new Error(`Missing search details for ${document.id}.`);
     return { ...document, id };
   }).sort((a, b) => a.id - b.id);
-  return writeSearchManifest(directory, display, async function* (kind) { yield* splitIndex(indexed, kind); },
-    createJsonWriter().write);
+  return writeSearchManifest(directory, display, async function* (kind) { yield* splitIndex(indexed, kind); });
 }

@@ -4,16 +4,11 @@ import { cp, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gunzipSync } from "node:zlib";
 import type { TestContext } from "node:test";
 import { parse } from "yaml";
 import type { SearchConfig } from "../src/search/browsers.ts";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-
-export async function readGzip(path: string): Promise<string> {
-  return gunzipSync(await readFile(path)).toString("utf8");
-}
 
 export function chatRecord(id: string, title: string, userText: string, answer?: string, timestamp = 1767225600) {
   const user = { parent: null, message: { author: { role: "user" }, content: { content_type: "text", parts: [userText] } } };

@@ -1,4 +1,3 @@
-import { decodeGzip } from "../client/gzip.ts";
 import { restoreIndex } from "./engine.ts";
 import type { SearchKind, SearchShard } from "./types.ts";
 
@@ -11,7 +10,7 @@ export function createIndexLoader(base: string) {
       pending = (async () => {
         const response = await fetch(url, { cache });
         if (!response.ok) throw new Error(`Search index request failed (${response.status})`);
-        return restoreIndex(kind, await decodeGzip(response).text());
+        return restoreIndex(kind, await response.text());
       })().catch((error: unknown) => {
         indexes.delete(url);
         throw error;
