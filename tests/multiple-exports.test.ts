@@ -10,7 +10,7 @@ import { collectShardPostings, intersectPostings, restoreIndex } from "../src/se
 import type { ConversationDetails, SearchManifest } from "../src/search/types.ts";
 import { chatRecord, createBuildFixture, readGzip } from "./build-fixture.ts";
 
-const browserConfig = { ...search, browsers: { chrome: true, chromium: false, firefox: false, webkitgtk: false } };
+const browserConfig = { ...search, browsers: { chrome: false, chromium: true, firefox: false, webkitgtk: false } };
 const url = (id: string) => "https://chatgpt.com/c/" + encodeURIComponent(id);
 
 async function writeExport(directory: string, batches: ReturnType<typeof chatRecord>[][], extra: Record<string, string> = {}) {
@@ -113,14 +113,14 @@ test("multiple exports search all duplicate copies and use only original IDs in 
   await writeExport(low, [[shared("Lowerneedle")]]);
   await writeExport(join(archive, "codex-only"), [], { "codex.json": "[]" });
 
-  function build(pattern: RegExp) {
+  function build(...patterns: RegExp[]) {
     const result = buildArchive();
     assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.match(result.stdout, pattern);
+    for (const pattern of patterns) assert.match(result.stdout, pattern);
   }
   const entries = (ids: string[]) => ids.map((id) => createHash("sha256").update("chatgpt/" + id).digest("hex") + ".json").sort();
   build(/Built 8 ChatGPT conversations/);
-  build(/Search segmentation chrome .*: 8 cached, 0 to segment/);
+  build(/Search segmentation chromium .*: 8 cached, 0 to segment/, /Search segmentation icu4x .*: 8 cached, 0 to segment/);
   const result = await builtSearch(output);
   assert.deepEqual(result.details.map(({ url }) => url), [
     "shared", "shared~2", encoded.id, "identical", "shared", "identical", encoded.id, "shared",
@@ -138,7 +138,8 @@ test("multiple exports search all duplicate copies and use only original IDs in 
   assert.deepEqual(await remaining.searchFor("upperneedle"), []);
   assert.deepEqual(await remaining.searchFor("middleneedle"), [url("shared")]);
   assert.deepEqual(await remaining.searchFor("lowerneedle"), [url("shared")]);
-  for (const name of ["chrome", "icu4x"]) {
+  assert.deepEqual((await readdir(join(cache, "search"))).sort(), ["chromium", "icu4x"]);
+  for (const name of ["chromium", "icu4x"]) {
     assert.deepEqual((await readdir(join(cache, "search", name))).sort(), entries([
       "shared", "shared~2", "identical", pathSegment(encoded.id),
     ]));

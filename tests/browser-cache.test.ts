@@ -49,7 +49,7 @@ test("preview requires a built index file", async (t) => {
 test("build and preview apply the browser cache policy", { timeout: 60_000 }, async (t) => {
   const fixture = await createBuildFixture(t);
   const { chatgpt, directory, output } = fixture;
-  const config = { ...search, browsers: { chrome: true, chromium: false, firefox: false, webkitgtk: false } };
+  const config = { ...search, browsers: { chrome: false, chromium: true, firefox: false, webkitgtk: false } };
   const record = chatRecord("cache", "Cache fixture", "$$x^2$$");
   Object.assign(record.mapping.user.message, { metadata: { attachments: [{ id: "file-image" }, { id: "file-download" }] } });
   const download = "Synthetic binary attachment";

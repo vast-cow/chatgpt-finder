@@ -11,9 +11,9 @@ export const search: {
   cache: boolean;
 } = {
   browsers: {
-    chrome: true,
+    chrome: false,
     chromium: true,
-    firefox: true,
+    firefox: false,
     webkitgtk: true,
   },
   concurrency: 4,
