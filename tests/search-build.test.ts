@@ -248,6 +248,41 @@ test("a JSON write failure preserves the published archive", async (t) => {
   assert.match(rebuilt.stdout, /Built 2 ChatGPT/);
 });
 
+test("a search cache write failure drains the current group and preserves published output", async (t) => {
+  const fixture = await interruptionFixture(t);
+  const { browser, cache, directory } = fixture;
+  const chrome = join(cache, "search/chrome");
+  const attempted = join(directory, "attempted.json");
+  await Promise.all(Array.from({ length: 6 }, (_, index) => fixture.writeChat(`new-${index}`, "New text")));
+  await writeBrowser(browser, browserRequests + `
+    const { createHash } = await import("node:crypto");
+    const { mkdir, writeFile } = await import("node:fs/promises");
+    const { join } = await import("node:path");
+    const { batch, documents } = await (await next()).json();
+    const files = documents.map(({ id }) => createHash("sha256").update(id).digest("hex") + ".json");
+    await writeFile(${JSON.stringify(attempted)}, JSON.stringify(files));
+    // Block the first rename after lookup, while allowing the other writes to complete.
+    await mkdir(join(${JSON.stringify(chrome)}, files[0]));
+    await post({ batch, documents: documentsFor(documents) });
+  `);
+  const failed = fixture.build();
+  assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+  assert.match(failed.stderr, /EISDIR|EEXIST|EPERM/);
+  await fixture.assertPreserved();
+  const files: string[] = JSON.parse(await readFile(attempted, "utf8"));
+  assert.equal(files.length, 6);
+  assert.ok((await lstat(join(chrome, files[0]))).isDirectory());
+  assert.deepEqual((await readdir(chrome)).sort(), [cacheName("chatgpt/first"), ...files.slice(0, 4)].sort());
+  for (const file of files.slice(1, 4)) assert.ok((await lstat(join(chrome, file))).isFile());
+
+  await rm(join(chrome, files[0]), { recursive: true });
+  await writeBrowser(browser, respond);
+  const rebuilt = fixture.build();
+  assert.equal(rebuilt.status, 0, rebuilt.stdout + rebuilt.stderr);
+  assert.match(rebuilt.stdout, /Search segmentation chrome .*: 4 cached, 3 to segment/);
+  assert.match(rebuilt.stdout, /Built 7 ChatGPT/);
+});
+
 test("details use fixed-size batches in ascending ID order and preserve same-date conversation order", async (t) => {
   const { output } = await createBuildFixture(t);
   const conversations: DisplayDocument[] = Array.from({ length: 65 }, (_, i) => ({
@@ -530,7 +565,7 @@ test("batch transfers count UTF-8 JSON bytes and isolate oversized conversations
   const documents = [first, second, searchDocument("third", padding.repeat(175_000)),
     searchDocument("fourth", padding.repeat(175_000)), searchDocument("oversized", padding.repeat(350_000)),
     searchDocument("last", "finish")];
-  const browserConfig = { ...config, browsers: { ...disabled, chrome: wrapper }, cache: false };
+  const browserConfig = { ...config, browsers: { ...disabled, chrome: wrapper } };
   const options = { cacheDirectory: join(cache, "search"), workDirectory: work };
   const observe = (haltAt: number) => browserRequests + `
     const haltAt = ${haltAt};
@@ -540,6 +575,7 @@ test("batch transfers count UTF-8 JSON bytes and isolate oversized conversations
       if (response.status === 204) break;
       const json = await response.text();
       const { batch, documents } = JSON.parse(json);
+      if (json !== JSON.stringify({ batch, documents })) throw new Error("Unexpected transfer JSON");
       await appendFile(${JSON.stringify(log)}, JSON.stringify({
         pid: process.pid, batch, ids: documents.map(({ id }) => id), bytes: Buffer.byteLength(json)
       }) + "\\n");
@@ -560,13 +596,61 @@ test("batch transfers count UTF-8 JSON bytes and isolate oversized conversations
   assert.ok(batches[3].bytes > target);
   assert.ok(batches.filter(({ batch }) => batch !== 4).every(({ bytes }) => bytes <= target));
 
+  const chrome = join(options.cacheDirectory, "chrome");
+  await rm(chrome, { recursive: true });
   await writeBrowser(wrapper, observe(2));
   await assert.rejects(
-    collectSegmentations(documents, { ...browserConfig, cache: true, timeout: 1_000 }, options),
+    collectSegmentations(documents, { ...browserConfig, timeout: 1_000 }, options),
     /timed out after 1000 ms/i,
   );
-  const cached = await readdir(join(options.cacheDirectory, "chrome"));
+  const cached = await readdir(chrome);
   assert.deepEqual(cached.sort(), ["first", "second"].map(cacheName).sort());
+});
+
+test("parallel cache reads and writes preserve order across groups of mixed hits and misses", async (t) => {
+  const { directory, cache, work } = await createBuildFixture(t);
+  const wrapper = join(directory, "browser");
+  const log = join(directory, "batches.jsonl");
+  const browserConfig = { ...config, browsers: { ...disabled, chrome: wrapper } };
+  const options = { cacheDirectory: cache, workDirectory: work };
+  const documents = Array.from({ length: 11 }, (_, index) =>
+    searchDocument(`document-${index}`, `日本語 original token${index}`));
+  await writeBrowser(wrapper, browserRequests + `
+    const { appendFile, stat } = await import("node:fs/promises");
+    const { createHash } = await import("node:crypto");
+    const { join } = await import("node:path");
+    while (true) {
+      const response = await next();
+      if (response.status === 204) break;
+      const { batch, documents } = await response.json();
+      const ids = documents.map(({ id }) => id);
+      await appendFile(${JSON.stringify(log)}, JSON.stringify(ids) + "\\n");
+      const saved = await post({ batch, documents: documentsFor(documents) });
+      if (saved.status !== 204) throw new Error("Cache save failed");
+      for (const id of ids) {
+        const filename = createHash("sha256").update(id).digest("hex") + ".json";
+        await stat(join(${JSON.stringify(cache)}, "chrome", filename));
+      }
+    }
+  `);
+  const transferred = async () => (await readFile(log, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+  const ids = documents.map(({ id }) => id);
+  const cold = await collectSegmentations(documents, browserConfig, options);
+  assert.deepEqual(await transferred(), [ids]);
+  for (const engine of cold) assert.deepEqual(engine.map(({ id }) => id), ids);
+  // Update six inputs across the read groups, with enough misses for two write groups.
+  const updated = documents.map((document, index) => index % 2 ? document : { ...document, body: "changed" });
+  const mixed = await collectSegmentations(updated, browserConfig, options);
+  assert.deepEqual(await transferred(), [ids, ids.filter((_, index) => index % 2 === 0)]);
+  for (const engine of mixed) assert.deepEqual(engine.map(({ id }) => id), ids);
+  assert.deepEqual(mixed[0], cold[0]);
+  for (const [index, document] of mixed[1].entries()) {
+    if (index % 2) assert.deepEqual(document, cold[1][index]);
+    else assert.deepEqual(document.body, [["changed", 1]]);
+  }
+
+  await writeBrowser(wrapper, "process.exit(42);");
+  assert.deepEqual(await collectSegmentations(updated, browserConfig, options), mixed);
 });
 
 test("batched browser segmentation preserves index serialization and search results", { timeout: 60_000 }, async (t) => {

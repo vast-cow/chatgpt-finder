@@ -14,6 +14,7 @@ import { searchFields } from "./types.ts";
 import type { SearchDocument, SegmentedDocument } from "./types.ts";
 
 const cacheVersion = 1;
+const cacheConcurrency = 4;
 const batchTarget = 1024 * 1024;
 // These bundle revisions changed how the segmenter is initialized without changing its tokens.
 const injectableSegmenter = "77df5fe9654c78e2df17c578fd5e121f9686d66a5bd27cdcfd21f0a0f79427c4";
@@ -65,7 +66,28 @@ interface Batch {
   save?: (documents: SegmentedDocument[]) => Promise<void>;
 }
 
-function* createBatches(input: SearchDocument[], first: number): Generator<Batch, void> {
+interface CacheMiss {
+  offset: number;
+  source: SearchDocument;
+  path: string;
+  key: string;
+  json?: string;
+}
+
+async function forEachCacheItem<T>(
+  items: readonly T[], signal: AbortSignal, operation: (item: T, index: number) => Promise<void>,
+) {
+  for (let start = 0; start < items.length; start += cacheConcurrency) {
+    const settled = await Promise.allSettled(items.slice(start, start + cacheConcurrency).map(async (item, index) => {
+      signal.throwIfAborted();
+      await operation(item, start + index);
+    }));
+    for (const result of settled) if (result.status === "rejected") throw result.reason;
+  }
+  signal.throwIfAborted();
+}
+
+function* createBatches(input: CacheMiss[], first: number): Generator<Batch, void> {
   let offset = 0;
   let next: { json: string; bytes: number } | undefined;
   for (let number = first; offset < input.length; number++) {
@@ -75,7 +97,9 @@ function* createBatches(input: SearchDocument[], first: number): Generator<Batch
     const start = offset;
     while (offset < input.length) {
       if (!next) {
-        const json = JSON.stringify(input[offset]);
+        const entry = input[offset];
+        const json = entry.json ?? JSON.stringify(entry.source);
+        entry.json = undefined;
         next = { json, bytes: Buffer.byteLength(json, "utf8") };
       }
       const added = next.bytes + (serialized.length ? 1 : 0);
@@ -85,7 +109,8 @@ function* createBatches(input: SearchDocument[], first: number): Generator<Batch
       offset++;
       next = undefined;
     }
-    yield { number, input: input.slice(start, offset), json: prefix + serialized.join(",") + "]}", bytes };
+    yield { number, input: input.slice(start, offset).map(({ source }) => source),
+      json: prefix + serialized.join(",") + "]}", bytes };
   }
 }
 
@@ -143,6 +168,7 @@ async function serveSegmentation(script: string) {
   return {
     async run(
       name: string, batches: AsyncGenerator<Batch>, first: Batch, visit: VisitBrowser, timeout: number,
+      cancel: (error: unknown) => void,
     ) {
       let resolve!: (count: number) => void;
       let reject!: (error: unknown) => void;
@@ -161,6 +187,7 @@ async function serveSegmentation(script: string) {
       function fail(error: unknown) {
         phase = "finished";
         clearTimeout(deadline);
+        cancel(error);
         reject(error);
       }
 
@@ -236,6 +263,9 @@ async function serveSegmentation(script: string) {
       armDeadline();
       try {
         return await visit(`http://127.0.0.1:${address.port}${prefix}${name}/`, result, null);
+      } catch (error) {
+        cancel(error);
+        throw error;
       } finally {
         phase = "finished";
         jobs.delete(name);
@@ -360,9 +390,9 @@ export async function segmentBatches(
     const work = await mkdtemp(join(options.workDirectory, "browsers-"));
     async function processSource(
       index: number, name: string, version: string, fingerprint: unknown[],
-      run: (batches: AsyncGenerator<Batch>, first: Batch) => Promise<void>,
+      sourceSignal: AbortSignal, run: (batches: AsyncGenerator<Batch>, first: Batch) => Promise<void>,
     ) {
-      signal.throwIfAborted();
+      sourceSignal.throwIfAborted();
       const directory = join(options.cacheDirectory, name);
       if (config.cache) await mkdir(directory, { recursive: true });
       let cachedCount = 0;
@@ -372,36 +402,38 @@ export async function segmentBatches(
         let group = 0;
         let number = 1;
         for await (const input of inputs()) {
-          signal.throwIfAborted();
+          sourceSignal.throwIfAborted();
           const segmented: SegmentedDocument[] = new Array(input.length);
-          const missing: { offset: number; source: SearchDocument; path: string; key: string }[] = [];
-          for (const [offset, source] of input.entries()) {
-            signal.throwIfAborted();
+          const misses: (CacheMiss | undefined)[] = new Array(input.length);
+          await forEachCacheItem(input, sourceSignal, async (source, offset) => {
             const path = join(directory, cacheFilename(source.id));
-            const key = config.cache ? digest(JSON.stringify([...fingerprint, digest(JSON.stringify(source))])) : "";
+            const json = config.cache ? JSON.stringify(source) : undefined;
+            const key = json === undefined ? "" : digest(JSON.stringify([...fingerprint, digest(json)]));
             const cached = config.cache && !options.refresh ? await readCache(path, key, source) : undefined;
             if (cached) {
               cachedCount++;
               segmented[offset] = cached;
             } else {
               pendingCount++;
-              missing.push({ offset, source, path, key });
+              misses[offset] = { offset, source, path, key, json };
             }
-          }
+          });
+          const missing = misses.filter((entry) => entry !== undefined);
           let processed = 0;
-          for (const batch of createBatches(missing.map(({ source }) => source), number)) {
-            signal.throwIfAborted();
+          for (const batch of createBatches(missing, number)) {
+            sourceSignal.throwIfAborted();
+            const entries = missing.slice(processed, processed + batch.input.length);
+            processed += entries.length;
             number++;
             yield { ...batch, async save(documents: SegmentedDocument[]) {
-              for (const document of documents) {
-                signal.throwIfAborted();
-                const { offset, path, key } = missing[processed++];
+              await forEachCacheItem(documents, sourceSignal, async (document, index) => {
+                const { offset, path, key } = entries[index];
                 if (config.cache) await writeCache(path, key, document, work);
                 segmented[offset] = document;
-              }
+              });
             } };
           }
-          signal.throwIfAborted();
+          sourceSignal.throwIfAborted();
           await save(index, group++, segmented);
         }
       }
@@ -422,10 +454,13 @@ export async function segmentBatches(
         const index = next++;
         const browser = browsers[index];
         await withBrowser(browser, join(work, browser.name), config.timeout, signal, async ({ version, visit }) => {
+          const cancelled = new AbortController();
+          const sourceSignal = AbortSignal.any([signal, cancelled.signal]);
           const fingerprint = [cacheVersion, tokenizer, browser.name, browser.executable, version];
-          await processSource(index, browser.name, version, fingerprint, async (batches, first) => {
+          await processSource(index, browser.name, version, fingerprint, sourceSignal, async (batches, first) => {
             const endpoint = await (server ??= serveSegmentation(script));
-            const count = await endpoint.run(browser.name, batches, first, visit, config.timeout);
+            const count = await endpoint.run(browser.name, batches, first, visit, config.timeout,
+              (error) => cancelled.abort(error));
             console.log(`Search segmentation ${browser.name}: processed ${count} batch(es).`);
           });
         });
@@ -440,7 +475,7 @@ export async function segmentBatches(
       const implementation = config.cache ? digest(await readFile(new URL("./icu-tokenizer.ts", import.meta.url), "utf8")) : undefined;
       const fingerprint = [cacheVersion, segmenter, implementation, version,
         process.versions.node, process.versions.icu, process.versions.unicode];
-      await processSource(browsers.length, "icu4x", version, fingerprint, async (batches, first) => {
+      await processSource(browsers.length, "icu4x", version, fingerprint, signal, async (batches, first) => {
         const { createIcuTokenizer } = await import("./icu-tokenizer.ts");
         const segment = createDocumentSegmenter(createIcuTokenizer());
         async function segmentBatch(batch: Batch) {
