@@ -78,10 +78,7 @@ async function outputBytes(directory: string, signal: AbortSignal): Promise<numb
 
 const mib = (bytes: number) => (bytes / (1024 * 1024)).toFixed(1) + " MiB";
 
-await runBuildOperation("Build", async (signal) => {
-  const { values: { "refresh-search-cache": refresh } } = parseArgs({
-    options: { "refresh-search-cache": { type: "boolean", default: false } },
-  });
+export async function buildSite(signal: AbortSignal, refresh = false) {
   const start = performance.now();
   const seconds = () => ((performance.now() - start) / 1000).toFixed(1);
   const { archives, multiple } = await openArchives(join(root, "archive"), signal);
@@ -187,4 +184,13 @@ await runBuildOperation("Build", async (signal) => {
     if (needsRecovery) console.error(`The previous output is still available at ${previous}.`);
     else await rm(work, { recursive: true, force: true });
   }
-});
+}
+
+if (import.meta.main) {
+  await runBuildOperation("Build", (signal) => {
+    const { values: { "refresh-search-cache": refresh } } = parseArgs({
+      options: { "refresh-search-cache": { type: "boolean" } },
+    });
+    return buildSite(signal, refresh);
+  });
+}

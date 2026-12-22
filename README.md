@@ -16,7 +16,7 @@ For subsequent use, run `npm run preview` to serve the existing `dist/`. The pre
 
 Run `npm run check` for type checking, `npm test` for automated verification, or `npm run clean` to remove the build output and caches. Tests use synthetic data and temporary build directories. The browser tests run in every enabled search browser.
 
-On Linux, `npm run build` and `npm run clean` require util-linux `flock` on `PATH`. Only one build or clean can run at a time. If a build is forcibly terminated on Linux, the next build or clean recovers any previous output left mid-replacement and removes abandoned build work.
+On Linux, `npm run build`, `npm run clean`, and `npm run deploy` require util-linux `flock` on `PATH`. These commands share a lock. If a build is forcibly terminated on Linux, the next command that holds the lock recovers any previous output left mid-replacement and removes abandoned build work.
 
 Keep the input, output, and caches private. Search shards and first-question excerpts may contain personal information.
 
@@ -45,6 +45,10 @@ Search files are UTF-8 JSON served as `application/json`. Preview negotiates gzi
 | `index.html`, CSS, `site.js`, `search-worker.js`, and `search/manifest.json` | Revalidate before each reuse |
 
 Personal data can remain in the browser's private cache, including files that require revalidation. Clearing the browser cache removes those browser-cached copies.
+
+## Deploy to Cloudflare Pages
+
+Create a Pages project, configure Cloudflare Access, and copy `deploy.config.example.json` to `deploy.config.json`. Fill in your account ID, project name, and branch, then run `npm run deploy -- --dry-run` to validate locally. `npm run deploy` builds and uploads the site, including search data that can contain personal information, without confirmation. See the [deployment guide](docs/deployment.md) for setup and options.
 
 ## Search browsers
 

@@ -2,3 +2,4 @@ node_modules/
 dist/
 .cache/
 /archive/
+/deploy.config.json

@@ -7,7 +7,7 @@ export const root = fileURLToPath(new URL("../../", import.meta.url));
 export const cache = join(root, ".cache");
 export const output = join(root, "dist");
 const lockPath = join(cache, "build.lock");
-const busy = "A build or clean is already in progress.";
+const busy = "A build or clean is already in progress. Deployments also hold the build lock.";
 const conflictExit = 100;
 
 class OperationError extends Error {}
@@ -21,7 +21,7 @@ async function acquireLock(signal: AbortSignal, removeCacheOnRelease: boolean) {
         stdio: ["ignore", "ignore", "pipe", directory.fd], encoding: "utf8",
       });
       if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
-        throw new OperationError("Build and clean require flock on PATH on Linux.");
+        throw new OperationError("Build, clean, and deploy require flock on PATH on Linux.");
       }
       if (result.error) throw result.error;
       if (result.status === conflictExit) throw new OperationError(busy);
@@ -91,7 +91,7 @@ async function recoverBuilds(signal: AbortSignal) {
   }
 }
 
-export async function runBuildOperation(name: "Build" | "Clean", run: (signal: AbortSignal) => Promise<void>) {
+export async function runBuildOperation(name: "Build" | "Clean" | "Deploy", run: (signal: AbortSignal) => Promise<void>) {
   const abort = new AbortController();
   const { signal } = abort;
   let interruption: "SIGINT" | "SIGTERM" | undefined;
@@ -115,7 +115,7 @@ export async function runBuildOperation(name: "Build" | "Clean", run: (signal: A
   } catch (error) {
     if (!signal.aborted || error !== signal.reason) {
       process.exitCode = 1;
-      if (error instanceof OperationError || (interruption && error instanceof Error)) console.error(error.message);
+      if (error instanceof Error && (error instanceof OperationError || interruption || name === "Deploy")) console.error(error.message);
       else console.error(error);
     }
   } finally {
